@@ -1505,6 +1505,33 @@ body {
   box-sizing: border-box;
 }
 
+.swarm-models {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  padding: 10px 24px 0;
+}
+
+.swarm-models label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.swarm-models select {
+  background: var(--bg-card);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 8px;
+  font-size: 13px;
+  font-family: var(--font);
+  outline: none;
+  min-width: 150px;
+}
+
 
 /* ---------- controls ---------- */
 

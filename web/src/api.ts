@@ -324,15 +324,33 @@ export interface SwarmStatus {
 export const swarmStatus = () =>
   fetch('/api/swarm/status').then((r) => json<SwarmStatus>(r))
 
+export interface SwarmModels {
+  models: string[]
+  agents: string[]
+  defaults: Record<string, string>
+}
+
+export const swarmModels = () =>
+  fetch('/api/swarm/models').then((r) => json<SwarmModels>(r))
+
 /**
  * Start a swarm run and return the raw fetch Response so the caller can
  * stream the NDJSON body via response.body.getReader().
  */
-export const swarmChat = (message: string, workspace?: string) =>
+export const swarmChat = (
+  message: string,
+  workspace?: string,
+  agentModels?: Record<string, string>,
+) =>
   fetch('/api/swarm/chat', {
     method: 'POST',
     headers: jsonHeaders,
-    body: JSON.stringify({ message, workspace }),
+    body: JSON.stringify({
+      message,
+      workspace,
+      agent_models:
+        agentModels && Object.keys(agentModels).length ? agentModels : undefined,
+    }),
   })
 
 // --- chat streaming ---

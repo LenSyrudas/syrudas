@@ -100,7 +100,6 @@ class TestSwarmStatus:
 
 class TestSwarmChat:
     """Tests for POST /api/swarm/chat."""
-
     def test_returns_400_when_main_py_missing(self):
         """POST /api/swarm/chat should return 400 when the swarm path has no main.py."""
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -111,5 +110,42 @@ class TestSwarmChat:
                     json={"message": "hello"},
                 )
                 assert resp.status_code == 400
+            finally:
+                del os.environ["SYRUDAS_SWARM_PATH"]
+
+
+class TestSwarmModels:
+    """Tests for GET /api/swarm/models."""
+
+    def test_returns_agents_and_empty_models_without_base_url(self, client):
+        """With a swarm dir that has no config.json, the endpoint answers
+        200 with the agent list and no models (nothing to query)."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            (Path(tmpdir) / "main.py").write_text("# dummy")
+            os.environ["SYRUDAS_SWARM_PATH"] = tmpdir
+            try:
+                resp = client.get("/api/swarm/models")
+                assert resp.status_code == 200
+                body = resp.json()
+                assert body["models"] == []
+                assert set(body["agents"]) == {"planner", "coder", "reviewer", "tester"}
+            finally:
+                del os.environ["SYRUDAS_SWARM_PATH"]
+
+    def test_defaults_come_from_swarm_config(self, client):
+        """The swarm config's agent_models map is surfaced as defaults."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            (Path(tmpdir) / "main.py").write_text("# dummy")
+            (Path(tmpdir) / "config.json").write_text(
+                '{"model": "big", "agent_models": {"coder": "big", "tester": "small"}}'
+            )
+            os.environ["SYRUDAS_SWARM_PATH"] = tmpdir
+            try:
+                resp = client.get("/api/swarm/models")
+                assert resp.status_code == 200
+                defaults = resp.json()["defaults"]
+                assert defaults["coder"] == "big"
+                assert defaults["tester"] == "small"
+                assert defaults["default"] == "big"
             finally:
                 del os.environ["SYRUDAS_SWARM_PATH"]

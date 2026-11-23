@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { swarmChat, swarmStatus } from '../api'
+import { swarmChat, swarmModels, swarmStatus } from '../api'
 
 // One line of the swarm CLI's NDJSON stream. The swarm emits its own event
 // names; we only special-case the ones the UI renders distinctly and dim the
@@ -66,6 +66,25 @@ function rowClass(kind: Row['kind']): string {
   }
 }
 
+const AGENT_LABELS: Record<string, string> = {
+  planner: 'Planner',
+  coder: 'Coder',
+  reviewer: 'Reviewer',
+  tester: 'Tester',
+}
+
+// Model picks survive restarts; an empty string means "swarm default".
+function loadAgentModels(): Record<string, string> {
+  try {
+    return JSON.parse(localStorage.getItem('syrudas.swarmAgentModels') ?? '{}') as Record<
+      string,
+      string
+    >
+  } catch {
+    return {}
+  }
+}
+
 export default function SwarmView() {
   const [status, setStatus] = useState<{ available: boolean; path: string } | null>(null)
   const [rows, setRows] = useState<Row[]>([])
@@ -73,11 +92,22 @@ export default function SwarmView() {
   const [workspace, setWorkspace] = useState('')
   const [running, setRunning] = useState(false)
   const [error, setError] = useState('')
+  const [models, setModels] = useState<string[]>([])
+  const [agents, setAgents] = useState<string[]>([])
+  const [defaults, setDefaults] = useState<Record<string, string>>({})
+  const [agentModels, setAgentModels] = useState<Record<string, string>>(loadAgentModels)
   const listRef = useRef<HTMLDivElement>(null)
   const abortRef = useRef<AbortController | null>(null)
 
   useEffect(() => {
     swarmStatus().then(setStatus).catch(() => setStatus({ available: false, path: '' }))
+    swarmModels()
+      .then((m) => {
+        setModels(m.models)
+        setAgents(m.agents)
+        setDefaults(m.defaults)
+      })
+      .catch(() => {})
   }, [])
 
   // keep the newest event in view as the stream grows
@@ -98,7 +128,7 @@ export default function SwarmView() {
     const controller = new AbortController()
     abortRef.current = controller
     try {
-      const resp = await swarmChat(msg, workspace.trim() || undefined)
+      const resp = await swarmChat(msg, workspace.trim() || undefined, agentModels)
       if (!resp.ok || !resp.body) {
         const body = await resp.text()
         throw new Error(`${resp.status}: ${body.slice(0, 300)}`)
@@ -182,6 +212,34 @@ export default function SwarmView() {
           />
         </label>
       </div>
+
+      {agents.length > 0 && (
+        <div className="swarm-models">
+          {agents.map((agent) => (
+            <label key={agent}>
+              {AGENT_LABELS[agent] ?? agent}
+              <select
+                value={agentModels[agent] ?? ''}
+                onChange={(e) => {
+                  const next = { ...agentModels, [agent]: e.target.value }
+                  if (!e.target.value) delete next[agent]
+                  setAgentModels(next)
+                  localStorage.setItem('syrudas.swarmAgentModels', JSON.stringify(next))
+                }}
+              >
+                <option value="">
+                  default{defaults[agent] ? ` (${defaults[agent]})` : ''}
+                </option>
+                {models.map((m) => (
+                  <option key={m} value={m}>
+                    {m}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ))}
+        </div>
+      )}
 
       <div className="composer">
         <textarea
