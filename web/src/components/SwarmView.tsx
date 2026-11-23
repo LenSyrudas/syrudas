@@ -85,7 +85,14 @@ function loadAgentModels(): Record<string, string> {
   }
 }
 
-export default function SwarmView() {
+export default function SwarmView({
+  handoff,
+  onHandoffConsumed,
+}: {
+  /** a task handed off from the main chat - fired once availability is known */
+  handoff?: string | null
+  onHandoffConsumed?: () => void
+}) {
   const [status, setStatus] = useState<{ available: boolean; path: string } | null>(null)
   const [rows, setRows] = useState<Row[]>([])
   const [message, setMessage] = useState('')
@@ -120,8 +127,29 @@ export default function SwarmView() {
     return () => abortRef.current?.abort()
   }, [])
 
-  async function send() {
-    const msg = message.trim()
+  // A handoff from the main chat arrives as a prop: fire it as a task once
+  // availability is known; if the swarm is busy or down, just prefill the
+  // composer so the text isn't lost. The ref guard absorbs StrictMode's
+  // double effect run, which would otherwise send the task twice.
+  const handoffRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (!handoff) {
+      handoffRef.current = null
+      return
+    }
+    if (status === null || handoffRef.current === handoff) return
+    handoffRef.current = handoff
+    onHandoffConsumed?.()
+    if (status.available && !running) {
+      void send(handoff)
+    } else {
+      setMessage(handoff)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [handoff, status])
+
+  async function send(override?: string) {
+    const msg = (override ?? message).trim()
     if (!msg || running) return
     setError('')
     setRunning(true)

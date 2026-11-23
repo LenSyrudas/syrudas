@@ -57,6 +57,8 @@ function App() {
   const [genParams, setGenParams] = useState<GenParams>(loadGenParams)
   const [systemPrompt, setSystemPrompt] = useState('')
   const [personaOpen, setPersonaOpen] = useState(false)
+  // a task handed from the main chat to the swarm; SwarmView consumes it once
+  const [swarmHandoff, setSwarmHandoff] = useState<string | null>(null)
   // The just-opened conversation's stored provider/model, applied to the picker
   // once providers have loaded (see the reconcile effect below). Decoupled from
   // the load callback so a cold-reload restore isn't lost to an empty providers
@@ -207,7 +209,7 @@ function App() {
         ) : view === 'cookbook' ? (
           <CookbookView />
         ) : view === 'swarm' ? (
-          <SwarmView />
+          <SwarmView handoff={swarmHandoff} onHandoffConsumed={() => setSwarmHandoff(null)} />
         ) : (
           <>
             <header className="topbar">
@@ -305,6 +307,10 @@ function App() {
               onStreamEnd={refreshConversations}
               onProvidersChanged={refreshProviders}
               onOpenSettings={() => setView('settings')}
+              onSendToSwarm={(text) => {
+                setSwarmHandoff(text)
+                setView('swarm')
+              }}
             />
           </>
         )}

@@ -130,6 +130,8 @@ interface Props {
   /** a backend was just detected — reload the provider list */
   onProvidersChanged: () => void
   onOpenSettings: () => void
+  /** hand a message's text to the agent swarm (switches to the Swarm view) */
+  onSendToSwarm?: (text: string) => void
 }
 
 export default function ChatView({
@@ -147,6 +149,7 @@ export default function ChatView({
   onStreamEnd,
   onProvidersChanged,
   onOpenSettings,
+  onSendToSwarm,
 }: Props) {
   const [items, setItems] = useState<ChatItem[]>([])
   // Owned by App and keyed by conversation, so switching chats (which remounts
@@ -670,6 +673,16 @@ export default function ChatView({
                     {text}
                   </div>
                   <CopyButton text={text || item.content} className="msg-action" />
+                  {onSendToSwarm && (
+                    <button
+                      className="icon-btn msg-action"
+                      title="Send this message to the agent swarm as a task"
+                      aria-label="Send this message to the agent swarm as a task"
+                      onClick={() => onSendToSwarm(text || item.content)}
+                    >
+                      🐝
+                    </button>
+                  )}
                   {canRewind && i === lastUserIndex && (
                     <button
                       className="icon-btn msg-action"
@@ -691,6 +704,16 @@ export default function ChatView({
                   {!item.streaming && (
                     <div className="msg-toolbar">
                       <CopyButton text={item.content} />
+                      {onSendToSwarm && (
+                        <button
+                          className="icon-btn"
+                          title="Send this reply to the agent swarm as a task"
+                          aria-label="Send this reply to the agent swarm as a task"
+                          onClick={() => onSendToSwarm(item.content)}
+                        >
+                          🐝
+                        </button>
+                      )}
                       {item.usage && usageLabel(item.usage) && (
                         <span className="msg-usage" title="Prompt / completion tokens">
                           {usageLabel(item.usage)}
