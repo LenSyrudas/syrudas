@@ -12,6 +12,7 @@ terminated if the client disconnects mid-stream.
 import asyncio
 import json
 import os
+import shutil
 import sys
 import tempfile
 import urllib.request
@@ -44,6 +45,29 @@ def _swarm_path() -> str:
 
 def _swarm_available(path: str) -> bool:
     return os.path.isdir(path) and os.path.isfile(os.path.join(path, "main.py"))
+
+
+def _python_cmd() -> list:
+    """Interpreter to run the swarm CLI with.
+
+    In the frozen exe sys.executable is SyrudasAI.exe itself - spawning it
+    with script args would just open another app window instead of running
+    the swarm, so fall back to a real Python. The swarm is stdlib-only, so
+    any 3.x interpreter works; SYRUDAS_SWARM_PYTHON overrides the search.
+    """
+    if not getattr(sys, "frozen", False):
+        return [sys.executable]
+    override = os.environ.get("SYRUDAS_SWARM_PYTHON")
+    if override:
+        return [override]
+    py = shutil.which("py")
+    if py:
+        return [py, "-3"]
+    for name in ("python", "python3"):
+        exe = shutil.which(name)
+        if exe:
+            return [exe]
+    return [sys.executable]  # last resort
 
 
 def _swarm_config(path: str) -> dict:
@@ -113,7 +137,7 @@ async def swarm_chat(req: SwarmChatRequest):
             "directory containing main.py)")
 
     workspace = req.workspace or os.path.expanduser("~")
-    cmd = [sys.executable, "main.py", req.message, "--workspace", workspace, "--json-events"]
+    cmd = [*_python_cmd(), "main.py", req.message, "--workspace", workspace, "--json-events"]
     # Per-agent model picks travel via a temp --config file layered over the
     # swarm's own config.json; deleted once the subprocess exits.
     run_config: Optional[str] = None
@@ -138,14 +162,39 @@ async def swarm_chat(req: SwarmChatRequest):
 
     async def stream() -> AsyncIterator[bytes]:
         assert proc.stdout is not None
-        try:
+        # Fan stdout and stderr into one queue: stdout lines are already
+        # JSON events and go through verbatim; stderr lines are wrapped as
+        # events too, so a CLI that dies early (bad interpreter, missing
+        # model) shows up in the UI instead of failing silently.
+        queue: asyncio.Queue = asyncio.Queue()
+
+        async def pump(reader: asyncio.StreamReader, is_err: bool) -> None:
             while True:
-                line = await proc.stdout.readline()
+                line = await reader.readline()
                 if not line:
                     break
-                # each line is already one JSON event; forward verbatim
+                if is_err:
+                    text = line.decode("utf-8", "replace").rstrip()
+                    if not text:
+                        continue
+                    line = (json.dumps({"type": "swarm_stderr", "line": text}) + "\n").encode()
+                queue.put_nowait(line)
+            queue.put_nowait(None)  # this pump is drained
+
+        pumps = [asyncio.create_task(pump(proc.stdout, False))]
+        if proc.stderr is not None:
+            pumps.append(asyncio.create_task(pump(proc.stderr, True)))
+        drained = 0
+        try:
+            while drained < len(pumps):
+                line = await queue.get()
+                if line is None:
+                    drained += 1
+                    continue
                 yield line
         finally:
+            for t in pumps:
+                t.cancel()
             # client disconnected or stream finished: make sure the
             # subprocess does not linger as an orphan
             if proc.returncode is None:
