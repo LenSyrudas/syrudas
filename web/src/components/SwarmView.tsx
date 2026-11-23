@@ -172,40 +172,46 @@ export default function SwarmView() {
 
       {error && <div className="form-error">⚠ {error}</div>}
 
-      <div className="swarm-composer">
-        <input
-          className="swarm-workspace"
-          value={workspace}
-          placeholder="workspace (optional)"
-          onChange={(e) => setWorkspace(e.target.value)}
-        />
+      <div className="swarm-workspace-row">
+        <label>
+          Workspace
+          <input
+            value={workspace}
+            placeholder="folder the swarm works in (optional)"
+            onChange={(e) => setWorkspace(e.target.value)}
+          />
+        </label>
+      </div>
+
+      <div className="composer">
         <textarea
-          className="swarm-input"
           value={message}
-          rows={3}
-          placeholder="Describe the task for the swarm…"
+          placeholder={unavailable
+            ? 'Swarm unavailable — check SYRUDAS_SWARM_PATH'
+            : 'Describe the task for the swarm…  (Enter to send, Shift+Enter for newline)'}
+          disabled={unavailable}
+          rows={Math.min(8, Math.max(1, message.split('\n').length))}
           onChange={(e) => setMessage(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) {
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault()
               void send()
             }
           }}
         />
-        <div className="row">
-          {running ? (
-            <button className="btn btn-danger" onClick={() => abortRef.current?.abort()}>
-              Stop
-            </button>
-          ) : (
-            <button
-              className="btn btn-primary"
-              disabled={!message.trim() || unavailable}
-              onClick={() => void send()}
-            >
-              Send
-            </button>
-          )}
-        </div>
+        {running ? (
+          <button className="btn btn-danger" onClick={() => abortRef.current?.abort()}>
+            Stop
+          </button>
+        ) : (
+          <button
+            className="btn btn-primary"
+            disabled={!message.trim() || unavailable}
+            onClick={() => void send()}
+          >
+            Send
+          </button>
+        )}
       </div>
     </div>
   )
