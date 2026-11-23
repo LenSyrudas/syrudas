@@ -73,6 +73,46 @@ const AGENT_LABELS: Record<string, string> = {
   tester: 'Tester',
 }
 
+const AGENT_ICONS: Record<string, string> = {
+  planner: '📋',
+  coder: '💻',
+  reviewer: '🔍',
+  tester: '🧪',
+}
+
+const AGENT_ORDER = ['planner', 'coder', 'reviewer', 'tester']
+
+// The CLI names its stages after pipeline phases; map them to the agent that
+// owns each phase so the cards light up as the run moves down the pipeline.
+const STAGE_TO_AGENT: Record<string, string> = {
+  plan: 'planner',
+  implement: 'coder',
+  review: 'reviewer',
+  generate_tests: 'tester',
+  run_tests: 'tester',
+}
+
+type AgentState = 'idle' | 'running' | 'done' | 'failed'
+
+interface AgentInfo {
+  state: AgentState
+  detail: string
+}
+
+function idleAgents(): Record<string, AgentInfo> {
+  return Object.fromEntries(AGENT_ORDER.map((a) => [a, { state: 'idle', detail: '' }]))
+}
+
+interface Stats {
+  files: number
+  duration: string
+  review: string
+  tests: string
+  result: string
+}
+
+const EMPTY_STATS: Stats = { files: 0, duration: '–', review: '–', tests: '–', result: '–' }
+
 // Model picks survive restarts; an empty string means "swarm default".
 function loadAgentModels(): Record<string, string> {
   try {
@@ -95,6 +135,8 @@ export default function SwarmView({
 }) {
   const [status, setStatus] = useState<{ available: boolean; path: string } | null>(null)
   const [rows, setRows] = useState<Row[]>([])
+  const [agentInfos, setAgentInfos] = useState<Record<string, AgentInfo>>(idleAgents)
+  const [stats, setStats] = useState<Stats>(EMPTY_STATS)
   const [message, setMessage] = useState('')
   const [workspace, setWorkspace] = useState('')
   const [running, setRunning] = useState(false)
@@ -148,11 +190,71 @@ export default function SwarmView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [handoff, status])
 
+  function agentFor(ev: SwarmEvent): string | undefined {
+    const stage = String(ev.stage ?? '')
+    if (STAGE_TO_AGENT[stage]) return STAGE_TO_AGENT[stage]
+    const agent = String(ev.agent ?? '')
+    return AGENT_LABELS[agent] ? agent : undefined
+  }
+
+  // Route each event to the console row plus the card/stat it affects.
+  function handleEvent(ev: SwarmEvent) {
+    setRows((r) => [...r, { id: crypto.randomUUID(), ...toRow(ev) }])
+    const type = ev.type ?? ''
+    const agent = agentFor(ev)
+    if (type === 'stage_start' && agent) {
+      const detail = pick(ev, 'detail')
+      setAgentInfos((prev) => ({
+        ...prev,
+        [agent]: { state: 'running', detail: detail !== undefined ? String(detail) : '' },
+      }))
+    } else if (type === 'stage_end' && agent) {
+      const st = String(pick(ev, 'status', 'state') ?? '')
+      const failed = /fail|error/i.test(st)
+      setAgentInfos((prev) => ({
+        ...prev,
+        [agent]: { state: failed ? 'failed' : 'done', detail: st },
+      }))
+    } else if (type === 'file_written') {
+      setStats((s) => ({ ...s, files: s.files + 1 }))
+    } else if (type === 'test_result') {
+      const st = pick(ev, 'status')
+      if (st !== undefined) setStats((s) => ({ ...s, tests: String(st) }))
+    } else if (type === 'run_end') {
+      const ok = pick(ev, 'success', 'ok', 'status')
+      const success = ok === true || ok === 'success' || ok === 'ok'
+      const duration = pick(ev, 'duration', 'duration_s', 'elapsed')
+      setStats((s) => ({
+        ...s,
+        result: success ? '✅ PASS' : '❌ FAIL',
+        duration: duration !== undefined ? `${duration}s` : s.duration,
+      }))
+    } else if (type === 'result') {
+      // the CLI's final summary event is the authoritative source
+      const res = ev as {
+        success?: boolean
+        duration_s?: number
+        review?: { status?: string }
+        tests?: { status?: string }
+      }
+      setStats((s) => ({
+        ...s,
+        result: res.success ? '✅ PASS' : '❌ FAIL',
+        duration: res.duration_s !== undefined ? `${res.duration_s}s` : s.duration,
+        review: res.review?.status ?? s.review,
+        tests: res.tests?.status ?? s.tests,
+      }))
+    }
+  }
+
   async function send(override?: string) {
     const msg = (override ?? message).trim()
     if (!msg || running) return
     setError('')
     setRunning(true)
+    // dashboard semantics: each run starts from a clean board
+    setAgentInfos(idleAgents())
+    setStats(EMPTY_STATS)
     const controller = new AbortController()
     abortRef.current = controller
     try {
@@ -180,9 +282,7 @@ export default function SwarmView({
           } catch {
             continue
           }
-          // crypto.randomUUID gives a collision-free key even if the same
-          // event is processed more than once (e.g. StrictMode remounts)
-          setRows((r) => [...r, { id: crypto.randomUUID(), ...toRow(ev) }])
+          handleEvent(ev)
         }
       }
     } catch (e) {
@@ -194,6 +294,14 @@ export default function SwarmView({
   }
 
   const unavailable = status !== null && !status.available
+  const shownAgents = agents.length ? agents : AGENT_ORDER
+  const statItems: [string, string][] = [
+    [String(stats.files), 'Files written'],
+    [stats.duration, 'Duration'],
+    [stats.review, 'Review'],
+    [stats.tests, 'Tests'],
+    [stats.result, 'Result'],
+  ]
 
   return (
     <div className="swarm">
@@ -211,6 +319,41 @@ export default function SwarmView({
           <code>main.py</code>{status?.path ? ` (currently ${status.path})` : ''}.
         </div>
       )}
+
+      <div className="swarm-cards">
+        {shownAgents.map((a) => {
+          const info = agentInfos[a] ?? { state: 'idle' as AgentState, detail: '' }
+          const label =
+            info.state === 'running'
+              ? '● Running'
+              : info.state === 'done'
+                ? '✓ Done'
+                : info.state === 'failed'
+                  ? '✗ Failed'
+                  : 'Idle'
+          return (
+            <div key={a} className={`swarm-card ${info.state}`}>
+              <div className="swarm-card-head">
+                <span className="swarm-card-title">{AGENT_LABELS[a] ?? a}</span>
+                <span className="swarm-card-icon">{AGENT_ICONS[a] ?? '🤖'}</span>
+              </div>
+              <div className="swarm-card-status">{label}</div>
+              <div className="swarm-card-detail" title={info.detail}>
+                {info.detail}
+              </div>
+            </div>
+          )
+        })}
+      </div>
+
+      <div className="swarm-stats">
+        {statItems.map(([value, label]) => (
+          <div key={label} className="swarm-stat">
+            <div className="swarm-stat-num">{value}</div>
+            <div className="swarm-stat-label">{label}</div>
+          </div>
+        ))}
+      </div>
 
       <div className="swarm-list" ref={listRef}>
         {rows.length === 0 && !running && (
