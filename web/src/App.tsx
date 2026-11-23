@@ -9,6 +9,7 @@ import EditorView from './components/EditorView'
 import ModelPicker from './components/ModelPicker'
 import SettingsView from './components/SettingsView'
 import Sidebar from './components/Sidebar'
+import SwarmView from './components/SwarmView'
 import type { Draft } from './components/ChatView'
 import type { Conversation, ProviderInstance } from './types'
 
@@ -20,8 +21,8 @@ function loadGenParams(): GenParams {
   }
 }
 
-type View = 'chat' | 'settings' | 'arena' | 'editor' | 'cookbook'
-const VIEWS: View[] = ['chat', 'settings', 'arena', 'editor', 'cookbook']
+type View = 'chat' | 'settings' | 'arena' | 'editor' | 'cookbook' | 'swarm'
+const VIEWS: View[] = ['chat', 'settings', 'arena', 'editor', 'cookbook', 'swarm']
 
 function App() {
   // restore where the user left off: the last view and open conversation
@@ -189,10 +190,12 @@ function App() {
         onArena={() => setView('arena')}
         onEditor={() => setView('editor')}
         onCookbook={() => setView('cookbook')}
+        onSwarm={() => setView('swarm')}
         settingsActive={view === 'settings'}
         arenaActive={view === 'arena'}
         editorActive={view === 'editor'}
         cookbookActive={view === 'cookbook'}
+        swarmActive={view === 'swarm'}
       />
       <main className="main">
         {view === 'settings' ? (
@@ -203,6 +206,8 @@ function App() {
           <EditorView providerId={providerId} model={model} />
         ) : view === 'cookbook' ? (
           <CookbookView />
+        ) : view === 'swarm' ? (
+          <SwarmView />
         ) : (
           <>
             <header className="topbar">

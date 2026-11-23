@@ -36,10 +36,12 @@ interface Props {
   onArena: () => void
   onEditor: () => void
   onCookbook: () => void
+  onSwarm?: () => void
   settingsActive: boolean
   arenaActive: boolean
   editorActive: boolean
   cookbookActive: boolean
+  swarmActive?: boolean
 }
 
 export default function Sidebar({
@@ -53,10 +55,12 @@ export default function Sidebar({
   onArena,
   onEditor,
   onCookbook,
+  onSwarm,
   settingsActive,
   arenaActive,
   editorActive,
   cookbookActive,
+  swarmActive,
 }: Props) {
   const [query, setQuery] = useState('')
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -194,6 +198,9 @@ export default function Sidebar({
         </button>
         <button className={`btn btn-ghost ${arenaActive ? 'active' : ''}`} onClick={onArena}>
           ⚔ Arena
+        </button>
+        <button className={`btn btn-ghost ${swarmActive ? 'active' : ''}`} onClick={onSwarm}>
+          🐝 Swarm
         </button>
         <button className={`btn btn-ghost ${settingsActive ? 'active' : ''}`} onClick={onSettings}>
           ⚙ Settings

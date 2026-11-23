@@ -1,0 +1,115 @@
+"""Tests for the swarm chat endpoint."""
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+import pytest
+
+# Ensure the project root is importable regardless of how pytest is invoked.
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+# fastapi is a project dependency, not a global one. If it is not importable
+# in this environment the tests cannot run at all, so skip the whole module
+# rather than failing collection.
+try:
+    from fastapi.testclient import TestClient  # noqa: E402
+    from server.main import app  # noqa: E402
+    _FASTAPI_AVAILABLE = True
+except Exception:  # pragma: no cover - environment without fastapi installed
+    _FASTAPI_AVAILABLE = False
+
+pytestmark = pytest.mark.skipif(
+    not _FASTAPI_AVAILABLE,
+    reason="fastapi is not installed in this environment",
+)
+
+
+@pytest.fixture
+def client():
+    # TestClient defaults to Host: testserver, which LocalhostOnlyMiddleware
+    # (DNS-rebinding defense) rejects with 403 — use a loopback host header.
+    return TestClient(app, base_url="http://localhost")
+
+
+class TestSwarmStatus:
+    """Tests for GET /api/swarm/status."""
+
+    def test_returns_available_true_when_main_py_exists(self, client):
+        """When SYRUDAS_SWARM_PATH points to a directory with main.py, status should be available."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            main_py = Path(tmpdir) / "main.py"
+            main_py.write_text("# dummy main.py")
+
+            os.environ["SYRUDAS_SWARM_PATH"] = tmpdir
+            try:
+                resp = client.get("/api/swarm/status")
+                assert resp.status_code == 200
+                data = resp.json()
+                assert data["available"] is True
+                assert data["path"] == tmpdir
+            finally:
+                del os.environ["SYRUDAS_SWARM_PATH"]
+
+    def test_returns_available_false_when_main_py_missing(self, client):
+        """When SYRUDAS_SWARM_PATH points to a directory without main.py, status should be unavailable."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            os.environ["SYRUDAS_SWARM_PATH"] = tmpdir
+            try:
+                resp = client.get("/api/swarm/status")
+                assert resp.status_code == 200
+                data = resp.json()
+                assert data["available"] is False
+                assert data["path"] == tmpdir
+            finally:
+                del os.environ["SYRUDAS_SWARM_PATH"]
+
+    def test_returns_available_false_when_path_does_not_exist(self, client):
+        """When SYRUDAS_SWARM_PATH points to a non-existent directory, status should be unavailable."""
+        nonexistent = "/nonexistent/path/that/does/not/exist"
+        os.environ["SYRUDAS_SWARM_PATH"] = nonexistent
+        try:
+            resp = client.get("/api/swarm/status")
+            assert resp.status_code == 200
+            data = resp.json()
+            assert data["available"] is False
+            assert data["path"] == nonexistent
+        finally:
+            del os.environ["SYRUDAS_SWARM_PATH"]
+
+    def test_returns_available_false_when_path_is_file_not_dir(self, client):
+        """When SYRUDAS_SWARM_PATH points to a file (not directory), status should be unavailable."""
+        with tempfile.NamedTemporaryFile(delete=False) as f:
+            f.write(b"# dummy")
+            tmpfile = f.name
+        try:
+            os.environ["SYRUDAS_SWARM_PATH"] = tmpfile
+            try:
+                resp = client.get("/api/swarm/status")
+                assert resp.status_code == 200
+                data = resp.json()
+                assert data["available"] is False
+                assert data["path"] == tmpfile
+            finally:
+                del os.environ["SYRUDAS_SWARM_PATH"]
+        finally:
+            os.unlink(tmpfile)
+
+
+class TestSwarmChat:
+    """Tests for POST /api/swarm/chat."""
+
+    def test_returns_400_when_main_py_missing(self):
+        """POST /api/swarm/chat should return 400 when the swarm path has no main.py."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            os.environ["SYRUDAS_SWARM_PATH"] = tmpdir
+            try:
+                resp = TestClient(app, base_url="http://localhost").post(
+                    "/api/swarm/chat",
+                    json={"message": "hello"},
+                )
+                assert resp.status_code == 400
+            finally:
+                del os.environ["SYRUDAS_SWARM_PATH"]

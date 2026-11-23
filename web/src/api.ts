@@ -314,6 +314,27 @@ export const resolveApproval = (approvalId: string, approve: boolean) =>
     body: JSON.stringify({ approve }),
   }).then((r) => json<{ ok: boolean }>(r))
 
+// --- swarm (external codex-agent) ---
+
+export interface SwarmStatus {
+  available: boolean
+  path: string
+}
+
+export const swarmStatus = () =>
+  fetch('/api/swarm/status').then((r) => json<SwarmStatus>(r))
+
+/**
+ * Start a swarm run and return the raw fetch Response so the caller can
+ * stream the NDJSON body via response.body.getReader().
+ */
+export const swarmChat = (message: string, workspace?: string) =>
+  fetch('/api/swarm/chat', {
+    method: 'POST',
+    headers: jsonHeaders,
+    body: JSON.stringify({ message, workspace }),
+  })
+
 // --- chat streaming ---
 
 export interface GenParams {
