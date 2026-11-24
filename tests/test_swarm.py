@@ -1,4 +1,6 @@
 """Tests for the swarm chat endpoint."""
+import asyncio
+import json
 import os
 import sys
 import tempfile
@@ -149,3 +151,76 @@ class TestSwarmModels:
                 assert defaults["default"] == "big"
             finally:
                 del os.environ["SYRUDAS_SWARM_PATH"]
+
+
+FAKE_MAIN = """import json
+print(json.dumps({"type": "run_start", "task": "fake"}), flush=True)
+print(json.dumps({"type": "stage_start", "stage": "plan"}), flush=True)
+print(json.dumps({"type": "run_end", "success": True, "duration_s": 1.5}), flush=True)
+"""
+
+
+class TestSwarmRuns:
+    """Swarm runs persist: sidebar list, detail with event log, delete."""
+
+    @pytest.fixture
+    def temp_db(self, tmp_path, monkeypatch):
+        """Point the db module at a throwaway file so test runs never land
+        in the real database (the sidebar would show them)."""
+        import server.db as dbmod
+
+        monkeypatch.setattr(dbmod, "_conn", None)
+        monkeypatch.setattr(dbmod, "DB_PATH", tmp_path / "test.db")
+        yield
+        asyncio.run(dbmod.close_db())
+
+    def _post_fake_run(self, client, tmpdir):
+        with client.stream(
+            "POST", "/api/swarm/chat",
+            json={"message": "do a thing", "workspace": tmpdir},
+        ) as resp:
+            assert resp.status_code == 200
+            return [l for l in resp.iter_lines() if l]
+
+    def test_run_is_persisted_and_listed(self, client, temp_db):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            Path(tmpdir, "main.py").write_text(FAKE_MAIN)
+            os.environ["SYRUDAS_SWARM_PATH"] = tmpdir
+            try:
+                lines = self._post_fake_run(client, tmpdir)
+                # the stream's first line identifies the persisted run row
+                meta = json.loads(lines[0])
+                assert meta["type"] == "run_meta"
+                run_id = meta["run_id"]
+                events = [json.loads(l) for l in lines[1:]]
+                assert any(e.get("type") == "run_end" for e in events)
+
+                runs = client.get("/api/swarm/runs").json()
+                match = [r for r in runs if r["id"] == run_id]
+                assert match and match[0]["status"] == "success"
+                assert match[0]["duration_s"] == 1.5
+                assert "events" not in match[0]  # summaries stay light
+
+                detail = client.get(f"/api/swarm/runs/{run_id}").json()
+                assert detail["task"] == "do a thing"
+                assert "run_end" in detail["events"]
+                assert detail["status"] == "success"
+            finally:
+                del os.environ["SYRUDAS_SWARM_PATH"]
+
+    def test_delete_run(self, client, temp_db):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            Path(tmpdir, "main.py").write_text(FAKE_MAIN)
+            os.environ["SYRUDAS_SWARM_PATH"] = tmpdir
+            try:
+                lines = self._post_fake_run(client, tmpdir)
+                run_id = json.loads(lines[0])["run_id"]
+                resp = client.delete(f"/api/swarm/runs/{run_id}")
+                assert resp.status_code == 200
+                assert client.get(f"/api/swarm/runs/{run_id}").status_code == 404
+                assert client.get("/api/swarm/runs").json() == []
+            finally:
+                del os.environ["SYRUDAS_SWARM_PATH"]
+
+    def test_stop_unknown_run_is_404(self, client, temp_db):
+        assert client.post("/api/swarm/runs/nope/stop").status_code == 404

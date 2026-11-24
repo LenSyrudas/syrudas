@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { deleteConversation, patchConversation } from '../api'
+import { deleteConversation, patchConversation, swarmDeleteRun } from '../api'
+import type { SwarmRunSummary } from '../api'
 import type { Conversation } from '../types'
 import { setAppearance, THEME_EVENT } from '../theme'
 
@@ -42,6 +43,11 @@ interface Props {
   editorActive: boolean
   cookbookActive: boolean
   swarmActive?: boolean
+  /** persisted swarm runs, listed under the conversations */
+  swarmRuns?: SwarmRunSummary[]
+  activeSwarmRunId?: string | null
+  onSelectSwarmRun?: (id: string) => void
+  onSwarmRunDeleted?: (id: string) => void
 }
 
 export default function Sidebar({
@@ -61,6 +67,10 @@ export default function Sidebar({
   editorActive,
   cookbookActive,
   swarmActive,
+  swarmRuns,
+  activeSwarmRunId,
+  onSelectSwarmRun,
+  onSwarmRunDeleted,
 }: Props) {
   const [query, setQuery] = useState('')
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -73,6 +83,9 @@ export default function Sidebar({
   const shown = q
     ? conversations.filter((c) => c.title.toLowerCase().includes(q))
     : conversations
+  const shownRuns = q
+    ? (swarmRuns ?? []).filter((r) => r.title.toLowerCase().includes(q))
+    : (swarmRuns ?? [])
 
   function startRename(c: Conversation) {
     cancelRef.current = false
@@ -187,6 +200,49 @@ export default function Sidebar({
         {conversations.length === 0 && <div className="conv-empty">No conversations yet</div>}
         {conversations.length > 0 && shown.length === 0 && (
           <div className="conv-empty">No conversations match “{query.trim()}”</div>
+        )}
+        {shownRuns.length > 0 && (
+          <>
+            <div className="conv-section">Swarm runs</div>
+            {shownRuns.map((r) => (
+              <div
+                key={r.id}
+                className={`conv-item ${r.id === activeSwarmRunId && swarmActive ? 'active' : ''}`}
+                role="button"
+                tabIndex={0}
+                aria-current={r.id === activeSwarmRunId && swarmActive}
+                onClick={() => onSelectSwarmRun?.(r.id)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    onSelectSwarmRun?.(r.id)
+                  }
+                }}
+              >
+                <span className="conv-title" title={r.title}>
+                  🐝 <span className={`swarm-run-glyph ${r.status}`}>
+                    {r.status === 'running' ? '●' : r.status === 'success' ? '✓' : r.status === 'failed' ? '✗' : '■'}
+                  </span>{' '}
+                  {r.title}
+                </span>
+                <button
+                  className="icon-btn conv-delete"
+                  title="Delete swarm run"
+                  aria-label={`Delete swarm run ${r.title}`}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    if (confirm(`Delete "${r.title}"?`)) {
+                      swarmDeleteRun(r.id)
+                        .then(() => onSwarmRunDeleted?.(r.id))
+                        .catch((err) => alert(String(err)))
+                    }
+                  }}
+                >
+                  ✕
+                </button>
+              </div>
+            ))}
+          </>
         )}
       </nav>
       <div className="sidebar-foot">

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { exportConversationUrl, listConversations, listProviders, patchConversation } from './api'
-import type { GenParams } from './api'
+import { exportConversationUrl, listConversations, listProviders, patchConversation, swarmRuns } from './api'
+import type { GenParams, SwarmRunSummary } from './api'
 import ArenaView from './components/ArenaView'
 import { PersonaPanel, TuningPopover } from './components/ChatControls'
 import ChatView from './components/ChatView'
@@ -59,6 +59,9 @@ function App() {
   const [personaOpen, setPersonaOpen] = useState(false)
   // a task handed from the main chat to the swarm; SwarmView consumes it once
   const [swarmHandoff, setSwarmHandoff] = useState<string | null>(null)
+  // persisted swarm runs for the sidebar; the selected one loads in SwarmView
+  const [swarmRunList, setSwarmRunList] = useState<SwarmRunSummary[]>([])
+  const [activeSwarmRunId, setActiveSwarmRunId] = useState<string | null>(null)
   // The just-opened conversation's stored provider/model, applied to the picker
   // once providers have loaded (see the reconcile effect below). Decoupled from
   // the load callback so a cold-reload restore isn't lost to an empty providers
@@ -93,6 +96,15 @@ function App() {
     refreshConversations()
     refreshProviders()
   }, [refreshConversations, refreshProviders])
+
+  const refreshSwarmRuns = useCallback(() => {
+    swarmRuns()
+      .then(setSwarmRunList)
+      .catch(() => {}) // swarm route may be unavailable; the panel shows why
+  }, [])
+  useEffect(() => {
+    refreshSwarmRuns()
+  }, [refreshSwarmRuns])
 
   useEffect(() => {
     localStorage.setItem('syrudas.view', view)
@@ -192,12 +204,26 @@ function App() {
         onArena={() => setView('arena')}
         onEditor={() => setView('editor')}
         onCookbook={() => setView('cookbook')}
-        onSwarm={() => setView('swarm')}
+        onSwarm={() => {
+          // the nav button opens a fresh panel; existing runs open below
+          setActiveSwarmRunId(null)
+          setView('swarm')
+        }}
         settingsActive={view === 'settings'}
         arenaActive={view === 'arena'}
         editorActive={view === 'editor'}
         cookbookActive={view === 'cookbook'}
         swarmActive={view === 'swarm'}
+        swarmRuns={swarmRunList}
+        activeSwarmRunId={activeSwarmRunId}
+        onSelectSwarmRun={(id) => {
+          setActiveSwarmRunId(id)
+          setView('swarm')
+        }}
+        onSwarmRunDeleted={(id) => {
+          if (id === activeSwarmRunId) setActiveSwarmRunId(null)
+          refreshSwarmRuns()
+        }}
       />
       <main className="main">
         {view === 'settings' ? (
@@ -209,7 +235,16 @@ function App() {
         ) : view === 'cookbook' ? (
           <CookbookView />
         ) : view === 'swarm' ? (
-          <SwarmView handoff={swarmHandoff} onHandoffConsumed={() => setSwarmHandoff(null)} />
+          <SwarmView
+            handoff={swarmHandoff}
+            onHandoffConsumed={() => setSwarmHandoff(null)}
+            runId={activeSwarmRunId}
+            onRunStarted={(id) => {
+              setActiveSwarmRunId(id)
+              refreshSwarmRuns()
+            }}
+            onRunsChanged={refreshSwarmRuns}
+          />
         ) : (
           <>
             <header className="topbar">

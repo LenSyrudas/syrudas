@@ -353,6 +353,33 @@ export const swarmChat = (
     }),
   })
 
+export interface SwarmRunSummary {
+  id: string
+  title: string
+  task: string
+  workspace: string
+  status: 'running' | 'success' | 'failed' | 'stopped'
+  duration_s: number | null
+  created_at: string
+  updated_at: string
+}
+
+export interface SwarmRun extends SwarmRunSummary {
+  /** NDJSON event log - one JSON event per line */
+  events: string
+}
+
+export const swarmRuns = () => fetch('/api/swarm/runs').then((r) => json<SwarmRunSummary[]>(r))
+
+export const swarmRun = (id: string) =>
+  fetch(`/api/swarm/runs/${id}`).then((r) => json<SwarmRun>(r))
+
+export const swarmStopRun = (id: string) =>
+  fetch(`/api/swarm/runs/${id}/stop`, { method: 'POST' }).then((r) => json<{ ok: boolean }>(r))
+
+export const swarmDeleteRun = (id: string) =>
+  fetch(`/api/swarm/runs/${id}`, { method: 'DELETE' }).then((r) => json<{ ok: boolean }>(r))
+
 // --- chat streaming ---
 
 export interface GenParams {

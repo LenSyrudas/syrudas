@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { swarmChat, swarmModels, swarmStatus } from '../api'
+import { swarmChat, swarmModels, swarmRun, swarmStatus, swarmStopRun } from '../api'
 
 // One line of the swarm CLI's NDJSON stream. The swarm emits its own event
 // names; we only special-case the ones the UI renders distinctly and dim the
@@ -128,10 +128,19 @@ function loadAgentModels(): Record<string, string> {
 export default function SwarmView({
   handoff,
   onHandoffConsumed,
+  runId,
+  onRunStarted,
+  onRunsChanged,
 }: {
   /** a task handed off from the main chat - fired once availability is known */
   handoff?: string | null
   onHandoffConsumed?: () => void
+  /** the persisted run selected in the sidebar; null = fresh panel */
+  runId?: string | null
+  /** a run we started just got its server-side id (and sidebar entry) */
+  onRunStarted?: (id: string) => void
+  /** run metadata changed (status/verdict) - refresh the sidebar list */
+  onRunsChanged?: () => void
 }) {
   const [status, setStatus] = useState<{ available: boolean; path: string } | null>(null)
   const [rows, setRows] = useState<Row[]>([])
@@ -147,6 +156,11 @@ export default function SwarmView({
   const [agentModels, setAgentModels] = useState<Record<string, string>>(loadAgentModels)
   const listRef = useRef<HTMLDivElement>(null)
   const abortRef = useRef<AbortController | null>(null)
+  // the run this view is live-streaming right now; a matching runId prop must
+  // NOT trigger a reload-from-db, or the replay would fight the live stream
+  const liveRunRef = useRef<string | null>(null)
+  // mirror of `running` for effects (state is stale inside their closures)
+  const runningRef = useRef(false)
 
   useEffect(() => {
     swarmStatus().then(setStatus).catch(() => setStatus({ available: false, path: '' }))
@@ -181,27 +195,6 @@ export default function SwarmView({
   useEffect(() => {
     return () => abortRef.current?.abort()
   }, [])
-
-  // A handoff from the main chat arrives as a prop: fire it as a task once
-  // availability is known; if the swarm is busy or down, just prefill the
-  // composer so the text isn't lost. The ref guard absorbs StrictMode's
-  // double effect run, which would otherwise send the task twice.
-  const handoffRef = useRef<string | null>(null)
-  useEffect(() => {
-    if (!handoff) {
-      handoffRef.current = null
-      return
-    }
-    if (status === null || handoffRef.current === handoff) return
-    handoffRef.current = handoff
-    onHandoffConsumed?.()
-    if (status.available && !running) {
-      void send(handoff)
-    } else {
-      setMessage(handoff)
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [handoff, status])
 
   function agentFor(ev: SwarmEvent): string | undefined {
     const stage = String(ev.stage ?? '')
@@ -260,14 +253,89 @@ export default function SwarmView({
     }
   }
 
+  function resetBoard() {
+    setRows([])
+    setAgentInfos(idleAgents())
+    setStats(EMPTY_STATS)
+    setError('')
+  }
+
+  // Load a persisted run selected in the sidebar. Completed runs replay once;
+  // a run that is still going gets polled until it settles, so you can leave
+  // the page mid-run and come back to a live, updating board.
+  useEffect(() => {
+    if (!runId) {
+      // fresh panel - but don't wipe a run that is streaming right now
+      if (!runningRef.current) {
+        resetBoard()
+        liveRunRef.current = null
+      }
+      return
+    }
+    if (runId === liveRunRef.current) return // already streaming it live
+    let cancelled = false
+    let timer: number | undefined
+    let replayed = 0
+    const load = async () => {
+      try {
+        const run = await swarmRun(runId)
+        if (cancelled) return
+        if (replayed === 0) resetBoard()
+        const lines = run.events.split('\n').filter(Boolean)
+        for (; replayed < lines.length; replayed++) {
+          try {
+            handleEvent(JSON.parse(lines[replayed]) as SwarmEvent)
+          } catch {
+            // DB appends are whole lines, so a parse failure means corrupt
+            // data, not a torn write - skip it rather than stall the replay
+          }
+        }
+        if (run.status === 'running') {
+          timer = window.setTimeout(() => void load(), 2500)
+        } else {
+          onRunsChanged?.()
+        }
+      } catch (e) {
+        if (!cancelled) setError(String(e))
+      }
+    }
+    void load()
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [runId])
+
+  // A handoff from the main chat arrives as a prop: fire it as a task once
+  // availability is known; if the swarm is busy or down, just prefill the
+  // composer so the text isn't lost. The ref guard absorbs StrictMode's
+  // double effect run, which would otherwise send the task twice.
+  const handoffRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (!handoff) {
+      handoffRef.current = null
+      return
+    }
+    if (status === null || handoffRef.current === handoff) return
+    handoffRef.current = handoff
+    onHandoffConsumed?.()
+    if (status.available && !running) {
+      void send(handoff)
+    } else {
+      setMessage(handoff)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [handoff, status])
+
   async function send(override?: string) {
     const msg = (override ?? message).trim()
     if (!msg || running) return
     setError('')
     setRunning(true)
-    // dashboard semantics: each run starts from a clean board
-    setAgentInfos(idleAgents())
-    setStats(EMPTY_STATS)
+    runningRef.current = true
+    // each run is its own persisted entity - the board shows exactly this run
+    resetBoard()
     const controller = new AbortController()
     abortRef.current = controller
     try {
@@ -295,6 +363,12 @@ export default function SwarmView({
           } catch {
             continue
           }
+          // server-injected first line: the run's sidebar identity
+          if (ev.type === 'run_meta' && typeof ev.run_id === 'string') {
+            liveRunRef.current = ev.run_id
+            onRunStarted?.(ev.run_id)
+            continue
+          }
           handleEvent(ev)
         }
       }
@@ -302,7 +376,22 @@ export default function SwarmView({
       if ((e as Error).name !== 'AbortError') setError(String(e))
     } finally {
       setRunning(false)
+      runningRef.current = false
       abortRef.current = null
+      onRunsChanged?.()
+    }
+  }
+
+  function stop() {
+    // detach the live stream, then tell the server to actually terminate the
+    // CLI - closing the stream alone no longer stops the run (by design, so
+    // navigation can't kill it)
+    abortRef.current?.abort()
+    const id = liveRunRef.current
+    if (id) {
+      swarmStopRun(id)
+        .catch((e) => setError(String(e)))
+        .finally(() => onRunsChanged?.())
     }
   }
 
@@ -322,7 +411,7 @@ export default function SwarmView({
         <h1>Swarm</h1>
         <p className="hint">
           Talk to the external codex-agent swarm directly. It plans, writes files, and reports a
-          final verdict — events stream in live below.
+          final verdict — runs persist in the sidebar, so leaving this page loses nothing.
         </p>
       </div>
 
@@ -370,7 +459,7 @@ export default function SwarmView({
 
       <div className="swarm-list" ref={listRef}>
         {rows.length === 0 && !running && (
-          <div className="muted swarm-empty">No runs yet — send a task below.</div>
+          <div className="muted swarm-empty">No run selected — send a task below, or pick a past run in the sidebar.</div>
         )}
         {rows.map((r) => (
           <div key={r.id} className={rowClass(r.kind)}>
@@ -442,7 +531,7 @@ export default function SwarmView({
           }}
         />
         {running ? (
-          <button className="btn btn-danger" onClick={() => abortRef.current?.abort()}>
+          <button className="btn btn-danger" onClick={stop}>
             Stop
           </button>
         ) : (

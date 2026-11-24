@@ -99,6 +99,17 @@ CREATE TABLE IF NOT EXISTS documents (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS swarm_runs (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    task TEXT NOT NULL,
+    workspace TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'running',
+    duration_s REAL,
+    events TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 """
 
 
@@ -711,3 +722,55 @@ async def set_setting(key: str, value: str) -> None:
         "INSERT INTO settings (key,value) VALUES (?,?)"
         " ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, value))
     await db.commit()
+
+
+# --- swarm runs ---
+
+async def create_swarm_run(title: str, task: str, workspace: str) -> dict:
+    db = await get_db()
+    run = {"id": new_id(), "title": title, "task": task, "workspace": workspace,
+           "status": "running", "created_at": now(), "updated_at": now()}
+    await db.execute(
+        "INSERT INTO swarm_runs (id,title,task,workspace,status,created_at,updated_at)"
+        " VALUES (:id,:title,:task,:workspace,:status,:created_at,:updated_at)", run)
+    await db.commit()
+    return run
+
+
+async def append_swarm_event(run_id: str, line: str) -> None:
+    """Append one NDJSON event line to the run's stored event log."""
+    db = await get_db()
+    await db.execute(
+        "UPDATE swarm_runs SET events = events || ?, updated_at = ? WHERE id = ?",
+        (line, now(), run_id))
+    await db.commit()
+
+
+async def finish_swarm_run(run_id: str, status: str, duration_s: Optional[float]) -> None:
+    db = await get_db()
+    await db.execute(
+        "UPDATE swarm_runs SET status = ?, duration_s = ?, updated_at = ? WHERE id = ?",
+        (status, duration_s, now(), run_id))
+    await db.commit()
+
+
+async def list_swarm_runs() -> list[dict]:
+    """Summaries for the sidebar; the event log stays in the detail call."""
+    db = await get_db()
+    rows = await db.execute_fetchall(
+        "SELECT id,title,task,workspace,status,duration_s,created_at,updated_at"
+        " FROM swarm_runs ORDER BY updated_at DESC")
+    return [dict(r) for r in rows]
+
+
+async def get_swarm_run(run_id: str) -> Optional[dict]:
+    db = await get_db()
+    rows = await db.execute_fetchall("SELECT * FROM swarm_runs WHERE id = ?", (run_id,))
+    return dict(rows[0]) if rows else None
+
+
+async def delete_swarm_run(run_id: str) -> bool:
+    db = await get_db()
+    cursor = await db.execute("DELETE FROM swarm_runs WHERE id = ?", (run_id,))
+    await db.commit()
+    return cursor.rowcount > 0

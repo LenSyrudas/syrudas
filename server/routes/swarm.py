@@ -127,8 +127,83 @@ async def swarm_models():
             "defaults": defaults}
 
 
+class _ActiveRun:
+    """Bookkeeping for a run whose CLI is still alive.
+
+    The consumer task owns the subprocess and the DB writes; HTTP streams
+    just subscribe. A disconnecting client therefore no longer kills the
+    run - events keep landing in the database and the run can be
+    re-attached or stopped via the /runs endpoints."""
+
+    def __init__(self, proc: asyncio.subprocess.Process) -> None:
+        self.proc = proc
+        self.subscribers: list[asyncio.Queue] = []
+        self.stopping = False
+        self.success: Optional[bool] = None
+        self.duration_s: Optional[float] = None
+
+
+ACTIVE_RUNS: Dict[str, _ActiveRun] = {}
+
+
+async def _consume_run(run_id: str, proc: asyncio.subprocess.Process,
+                       run_config: Optional[str], run: _ActiveRun) -> None:
+    from .. import db
+
+    def broadcast(line: Optional[bytes]) -> None:
+        for q in list(run.subscribers):
+            q.put_nowait(line)
+
+    async def handle(line: bytes, is_err: bool) -> None:
+        if is_err:
+            text = line.decode("utf-8", "replace").rstrip()
+            if not text:
+                return
+            # stderr is not JSON from the CLI; wrap it so the stream stays
+            # parseable and early failures show up in the UI
+            line = (json.dumps({"type": "swarm_stderr", "line": text}) + "\n").encode()
+        text = line.decode("utf-8", "replace")
+        try:
+            ev = json.loads(text)
+        except ValueError:
+            ev = None
+        if isinstance(ev, dict) and ev.get("type") == "run_end":
+            ok = ev.get("success", ev.get("ok", ev.get("status")))
+            run.success = ok is True or ok in ("success", "ok")
+            d = ev.get("duration_s", ev.get("duration", ev.get("elapsed")))
+            run.duration_s = float(d) if isinstance(d, (int, float)) else None
+        await db.append_swarm_event(run_id, text if text.endswith("\n") else text + "\n")
+        broadcast(line)
+
+    async def pump(reader: asyncio.StreamReader, is_err: bool) -> None:
+        while True:
+            line = await reader.readline()
+            if not line:
+                break
+            await handle(line, is_err)
+
+    try:
+        pumps = [pump(proc.stdout, False)]  # type: ignore[arg-type]
+        if proc.stderr is not None:
+            pumps.append(pump(proc.stderr, True))
+        await asyncio.gather(*pumps)
+        await proc.wait()
+    finally:
+        status = "stopped" if run.stopping else ("success" if run.success else "failed")
+        await db.finish_swarm_run(run_id, status, run.duration_s)
+        if run_config:
+            try:
+                os.unlink(run_config)
+            except OSError:
+                pass
+        broadcast(None)  # close every subscriber's stream
+        ACTIVE_RUNS.pop(run_id, None)
+
+
 @router.post("/chat")
 async def swarm_chat(req: SwarmChatRequest):
+    from .. import db
+
     path = _swarm_path()
     if not _swarm_available(path):
         raise HTTPException(
@@ -160,54 +235,67 @@ async def swarm_chat(req: SwarmChatRequest):
                 pass
         raise HTTPException(500, f"Failed to spawn swarm CLI: {exc}")
 
+    # The run is a first-class, persisted object from this moment on - it
+    # appears in the sidebar while still running and survives navigation.
+    title = " ".join(req.message.split())[:60] or "Swarm run"
+    row = await db.create_swarm_run(title, req.message, workspace)
+    run = _ActiveRun(proc)
+    ACTIVE_RUNS[row["id"]] = run
+    asyncio.create_task(_consume_run(row["id"], proc, run_config, run))
+
     async def stream() -> AsyncIterator[bytes]:
-        assert proc.stdout is not None
-        # Fan stdout and stderr into one queue: stdout lines are already
-        # JSON events and go through verbatim; stderr lines are wrapped as
-        # events too, so a CLI that dies early (bad interpreter, missing
-        # model) shows up in the UI instead of failing silently.
         queue: asyncio.Queue = asyncio.Queue()
-
-        async def pump(reader: asyncio.StreamReader, is_err: bool) -> None:
-            while True:
-                line = await reader.readline()
-                if not line:
-                    break
-                if is_err:
-                    text = line.decode("utf-8", "replace").rstrip()
-                    if not text:
-                        continue
-                    line = (json.dumps({"type": "swarm_stderr", "line": text}) + "\n").encode()
-                queue.put_nowait(line)
-            queue.put_nowait(None)  # this pump is drained
-
-        pumps = [asyncio.create_task(pump(proc.stdout, False))]
-        if proc.stderr is not None:
-            pumps.append(asyncio.create_task(pump(proc.stderr, True)))
-        drained = 0
+        run.subscribers.append(queue)
         try:
-            while drained < len(pumps):
+            # first line tells the client which run row this stream is
+            yield (json.dumps({"type": "run_meta", "run_id": row["id"]}) + "\n").encode()
+            while True:
                 line = await queue.get()
                 if line is None:
-                    drained += 1
-                    continue
+                    break
                 yield line
         finally:
-            for t in pumps:
-                t.cancel()
-            # client disconnected or stream finished: make sure the
-            # subprocess does not linger as an orphan
-            if proc.returncode is None:
-                proc.terminate()
-                try:
-                    await asyncio.wait_for(proc.wait(), timeout=5)
-                except asyncio.TimeoutError:
-                    proc.kill()
-                    await proc.wait()
-            if run_config:
-                try:
-                    os.unlink(run_config)
-                except OSError:
-                    pass
+            if queue in run.subscribers:
+                run.subscribers.remove(queue)
+            # deliberately NOT terminating the subprocess here: leaving the
+            # page detaches the stream but the run finishes and persists.
+            # Use POST /runs/{id}/stop to actually stop it.
 
     return StreamingResponse(stream(), media_type="application/x-ndjson")
+
+
+@router.get("/runs")
+async def list_runs():
+    from .. import db
+    return await db.list_swarm_runs()
+
+
+@router.get("/runs/{run_id}")
+async def get_run(run_id: str):
+    from .. import db
+    run = await db.get_swarm_run(run_id)
+    if not run:
+        raise HTTPException(404, "Unknown swarm run")
+    return run
+
+
+@router.post("/runs/{run_id}/stop")
+async def stop_run(run_id: str):
+    run = ACTIVE_RUNS.get(run_id)
+    if not run:
+        raise HTTPException(404, "Run is not active")
+    run.stopping = True
+    run.proc.terminate()
+    return {"ok": True}
+
+
+@router.delete("/runs/{run_id}")
+async def delete_run(run_id: str):
+    from .. import db
+    run = ACTIVE_RUNS.get(run_id)
+    if run:
+        run.stopping = True
+        run.proc.terminate()
+    if not await db.delete_swarm_run(run_id):
+        raise HTTPException(404, "Unknown swarm run")
+    return {"ok": True}
