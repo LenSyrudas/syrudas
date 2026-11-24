@@ -155,6 +155,19 @@ export default function SwarmView({
         setModels(m.models)
         setAgents(m.agents)
         setDefaults(m.defaults)
+        // Prune saved picks the endpoint no longer serves - a stale model id
+        // (renamed/removed in LM Studio) silently fails every run with a 400.
+        if (m.models.length) {
+          setAgentModels((prev) => {
+            const pruned = Object.fromEntries(
+              Object.entries(prev).filter(([, v]) => m.models.includes(v)),
+            )
+            if (Object.keys(pruned).length !== Object.keys(prev).length) {
+              localStorage.setItem('syrudas.swarmAgentModels', JSON.stringify(pruned))
+            }
+            return pruned
+          })
+        }
       })
       .catch(() => {})
   }, [])
