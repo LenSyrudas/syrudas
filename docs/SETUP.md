@@ -7,6 +7,8 @@ on it and build my own releases."
 - [2. Setting up a model backend](#2-setting-up-a-model-backend)
 - [3. Configuring providers](#3-configuring-providers)
 - [4. Using agent mode](#4-using-agent-mode)
+- [4A. The agent swarm](#4a-the-agent-swarm)
+- [4B. Multi-GPU setups with LM Studio](#4b-multi-gpu-setups-with-lm-studio)
 - [5. MCP servers](#5-mcp-servers)
 - [6. File attachments](#6-file-attachments)
 - [7. Knowledge (local RAG)](#7-knowledge-local-rag)
@@ -15,7 +17,7 @@ on it and build my own releases."
 - [10. Blind arena](#10-blind-arena)
 - [11. Model cookbook](#11-model-cookbook)
 - [12. Appearance & accessibility](#12-appearance--accessibility)
-- [13. VS Code integration](#13-vs-code-integration)
+- [13. Using your models from other tools (VS Code etc.)](#13-using-your-models-from-other-tools)
 - [14. Running from source (developers)](#14-running-from-source-developers)
 - [15. Building the exe and releases](#15-building-the-exe-and-releases)
 - [16. Privacy & security](#16-privacy--security)
@@ -133,6 +135,115 @@ project detail, a decision), the agent can save it, and it's shown to the
 agent at the start of future agent-mode conversations. Review, add, and
 delete memories under **Settings → Agent memory**. Plain chat never sees
 them, and nothing is saved silently — each save shows up as a tool card.
+
+## 4A. The agent swarm
+
+**Swarm** in the sidebar hands a whole task to a small team of agents instead
+of a single chat model: a **planner** breaks the task into steps, a **coder**
+implements each step as real files on disk, a **reviewer** critiques the code,
+and a **tester** actually runs it — then the loop fixes what failed, up to a
+few iterations. It's built for "build me a small game / tool / script" sized
+jobs, and everything it writes lands in a folder you choose.
+
+### Setup
+
+1. **The swarm engine** is a small Python project (stdlib-only). Syrudas
+   looks for it at `D:\Local Projects\codex-agent` by default; point
+   elsewhere with the `SYRUDAS_SWARM_PATH` environment variable (a folder
+   containing `main.py` and `config.json`). If the Swarm view says
+   *"Swarm unavailable — check SYRUDAS_SWARM_PATH"*, that's what it's telling
+   you.
+2. **A Python 3.x interpreter.** The packaged exe can't run the swarm itself,
+   so it looks for a real Python (`py` launcher, then `python`). If your
+   default Python is experimental or broken, set `SYRUDAS_SWARM_PYTHON` to a
+   good one, e.g. `C:\Users\<you>\AppData\Local\Programs\Python\Python313\python.exe`.
+   Note: apps already running keep the environment they started with —
+   relaunch Syrudas after changing either variable.
+3. **A model backend the swarm can reach.** Its `config.json` points at an
+   OpenAI-compatible endpoint — for LM Studio that's
+   `http://localhost:1234/v1`. Start LM Studio's server (Developer tab →
+   Start Server, or `lms server start`) and load the models you want to use
+   (or let them load on demand).
+
+### Using it
+
+- **Describe the task** in the box at the bottom and press **Enter**
+  (Shift+Enter for a newline). Be concrete: "a browser game where a cube
+  collects coins, arrow keys to move" works far better than "make a game".
+- **Workspace** (optional but recommended): the folder the swarm works in.
+  **Give every project its own empty folder** (e.g. `D:\projects\cube-game`).
+  If you leave it blank or point it at a big existing directory, the planner
+  has to wade through unrelated files — slower plans, and the swarm may even
+  write into a project that has nothing to do with the task.
+- **Per-agent model pickers**: each of the four agents has a dropdown fed by
+  the models your backend currently serves. Leave one on *default* to use the
+  swarm config's routing. Your picks are remembered in the browser.
+- **Runs survive navigation.** Starting a task creates an entry in the
+  sidebar's **Swarm runs** list — you can switch to another view or close the
+  tab and the run keeps going; click the entry to reattach and watch it
+  stream. **Stop** cancels a live run; the trash icon deletes a finished one.
+  Closing the whole app window stops the Syrudas server itself, which ends
+  any run in progress.
+- When it finishes you get a report: what was planned, which files were
+  written (shown as chips), and whether the tests passed. Full events and the
+  report are on disk under the swarm's `runs\` folder.
+
+### Model suggestions
+
+Bigger models plan and code noticeably better; small ones are fine for
+reviewing and testing. A proven split on a dual-GPU machine:
+
+| Agent | Suggested model | Why |
+|---|---|---|
+| planner | 7–9B instruct (e.g. Qwen3.5-9B) | short structured output, speed matters |
+| coder | your strongest code model that fits (Qwen3.8-27B, Codestral 22B) | this stage makes or breaks the run |
+| reviewer | 7–9B | checklist-style judgement |
+| tester | 7–9B | mostly runs commands and reads output |
+
+Whatever you pick, make sure its **context length** in LM Studio is at least
+16k for the small agents and 32k for the coder — the coder's prompts run
+8–10k tokens before it writes a line (see the next section).
+
+## 4B. Multi-GPU setups with LM Studio
+
+If you have more than one GPU, you can pin each model to a specific card —
+e.g. a big coding model on a 24 GB card while the swarm's small agents live
+on the second card.
+
+**Check the card order first.** In LM Studio press **Ctrl+Shift+H** (Settings →
+Hardware). The GPUs panel lists each card with its CUDA `deviceId` — **the
+order is assigned by the driver, not by you, and it can change when your
+hardware changes.** Swapping or adding a card can renumber the remaining ones,
+which silently moves every pin you had. After any hardware change, open this
+panel first and re-learn which number is which card.
+
+**Pin a model:** the pin lives in the model's *default load config* — My
+Models → the model's ⚙ (*Edit model default config*). These defaults apply to
+every load of that model, including API loads from Syrudas and the swarm. On
+disk they are one JSON per model under
+`C:\Users\<you>\.lmstudio\.internal\user-concrete-model-default-config\`, with
+a `gpuSplitConfig` like `{"disabledGpus": [1], "priority": [0]}` (block card 1,
+prefer card 0). Editing the JSON directly works too — LM Studio picks it up
+on the next load.
+
+Three gotchas:
+
+- **Pins apply to newly loaded models only.** After changing one, unload and
+  reload the model (`lms unload <model>` / `lms load <model>`, or the
+  Developer tab) for it to take effect.
+- **The Hardware panel and the "GPU Settings" pop-out are the *global*
+  default**, not a per-model editor. Toggling a card off there disables it
+  for *every* model that doesn't have its own pin.
+- **Context length defaults to 8192** for models that have never been
+  configured. Several agent prompts (especially the swarm coder's) are larger
+  than that, and the failure looks like
+  `HTTP 400 ... n_keep: 8710 >= n_ctx: 8192`. Set the model's context length
+  in its default config (16k for small agents, 32k for coders) and reload.
+
+Useful CLI (`C:\Users\<you>\.lmstudio\bin\lms.exe`): `lms ps` shows loaded
+models *with their live context size* — the fastest way to verify a pin and
+context actually took; `lms load` / `lms unload` manage instances;
+`lms server start` brings up the API on port 1234.
 
 ## 5. MCP servers
 
@@ -391,3 +502,10 @@ Syrudas is local-first and single-user by design:
 | `file_read` says "Path not in an allowed folder" | Grant the folder under **Settings → Agent file access**, or use a path inside `data\workspace`. |
 | Where are the logs? | `data\syrudas.log` next to the exe (desktop app); the console when running `run.ps1`. |
 | First agent run after adding an MCP server is slow | `npx` downloads the server package on first use. |
+| Swarm view says "Swarm unavailable" | The engine folder wasn't found — set `SYRUDAS_SWARM_PATH` to the folder containing the swarm's `main.py`, then relaunch Syrudas. |
+| Swarm fails with `HTTP 400 ... n_keep ... >= n_ctx: 8192` | The model loaded with LM Studio's factory 8k context. Raise its context length (My Models → ⚙ → context; 16k+ for small agents, 32k for coders), reload the model, re-run. |
+| Swarm fails instantly with a Python error | The packaged exe needs a real Python for the engine. Set `SYRUDAS_SWARM_PYTHON` to a working 3.x interpreter and relaunch. |
+| Models landed on the wrong GPU after a hardware change | CUDA device IDs get renumbered when cards are added/swapped — all pins shift with them. Check Ctrl+Shift+H in LM Studio and update each model's pin (see [Multi-GPU](#4b-multi-gpu-setups-with-lm-studio)). |
+| LM Studio shows fewer GPUs than Windows | Fully quit LM Studio (tray included) and relaunch it; it enumerates GPUs at startup. |
+| `nvidia-smi` fails with "Failed to initialize NVML" | Driver-stack mismatch (often after a driver update or GPU swap without a clean reinstall). LM Studio doesn't use NVML so models still work; a clean NVIDIA driver reinstall fixes monitoring. |
+| A swarm run wrote files somewhere unexpected | No workspace was set, so it used your home folder — or a too-broad one. Always give each run its own empty project folder. |

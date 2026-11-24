@@ -57,6 +57,12 @@ telemetry, no cloud component. The server binds to loopback and refuses anything
   sent mid-run **queues** instead of being refused. The agent can also undo its
   own edits with `file_restore`, and the keyboard works throughout: Esc stops a
   run, Y/N answers an approval prompt
+- **Agent swarm** — hand a whole task to a four-agent pipeline: a planner breaks it
+  down, a coder writes real files, a reviewer critiques, and a tester runs the result,
+  looping until it works. Each agent can use a different model (per-agent pickers fed
+  by your backend), every run targets a workspace folder you choose, and runs persist
+  server-side — navigate away, come back, reattach, stop, or delete. Setup and
+  multi-GPU model pinning: [docs/SETUP.md](docs/SETUP.md#4a-the-agent-swarm)
 - **Knowledge (local RAG)** — index files and folders into a local embedding index; the
   agent's `knowledge_search` tool quotes from them, so you can work with far more text
   than fits a context window. Needs any provider serving an embedding model
