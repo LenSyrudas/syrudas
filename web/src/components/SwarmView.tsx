@@ -149,6 +149,15 @@ function loadAgentModels(): Record<string, string> {
   }
 }
 
+function loadCoderModels(): string[] {
+  try {
+    const v = JSON.parse(localStorage.getItem('syrudas.swarmCoderModels') ?? '[]')
+    return Array.isArray(v) ? (v.filter((x) => typeof x === 'string') as string[]) : []
+  } catch {
+    return []
+  }
+}
+
 export default function SwarmView({
   handoff,
   onHandoffConsumed,
@@ -178,6 +187,8 @@ export default function SwarmView({
   const [agents, setAgents] = useState<string[]>([])
   const [defaults, setDefaults] = useState<Record<string, string>>({})
   const [agentModels, setAgentModels] = useState<Record<string, string>>(loadAgentModels)
+  // coder ensemble picks: multiple models take turns implementing subtasks
+  const [coderModels, setCoderModels] = useState<string[]>(loadCoderModels)
   const listRef = useRef<HTMLDivElement>(null)
   const abortRef = useRef<AbortController | null>(null)
   // the run this view is live-streaming right now; a matching runId prop must
@@ -193,6 +204,11 @@ export default function SwarmView({
         setModels(m.models)
         setAgents(m.agents)
         setDefaults(m.defaults)
+        // First visit: seed the ensemble picks from the engine config's own
+        // coder_models so the UI matches what the swarm would do anyway.
+        if (!localStorage.getItem('syrudas.swarmCoderModels') && m.coder_models?.length) {
+          setCoderModels(m.coder_models)
+        }
         // Prune saved picks the endpoint no longer serves - a stale model id
         // (renamed/removed in LM Studio) silently fails every run with a 400.
         if (m.models.length) {
@@ -202,6 +218,13 @@ export default function SwarmView({
             )
             if (Object.keys(pruned).length !== Object.keys(prev).length) {
               localStorage.setItem('syrudas.swarmAgentModels', JSON.stringify(pruned))
+            }
+            return pruned
+          })
+          setCoderModels((prev) => {
+            const pruned = prev.filter((v) => m.models.includes(v))
+            if (pruned.length !== prev.length) {
+              localStorage.setItem('syrudas.swarmCoderModels', JSON.stringify(pruned))
             }
             return pruned
           })
@@ -363,7 +386,12 @@ export default function SwarmView({
     const controller = new AbortController()
     abortRef.current = controller
     try {
-      const resp = await swarmChat(msg, workspace.trim() || undefined, agentModels)
+      const resp = await swarmChat(
+        msg,
+        workspace.trim() || undefined,
+        agentModels,
+        coderModels,
+      )
       if (!resp.ok || !resp.body) {
         const body = await resp.text()
         throw new Error(`${resp.status}: ${body.slice(0, 300)}`)
@@ -512,7 +540,7 @@ export default function SwarmView({
 
       {agents.length > 0 && (
         <div className="swarm-models">
-          {agents.map((agent) => (
+          {agents.filter((a) => a !== 'coder').map((agent) => (
             <label key={agent}>
               {AGENT_LABELS[agent] ?? agent}
               <select
@@ -535,6 +563,36 @@ export default function SwarmView({
               </select>
             </label>
           ))}
+          <div className="swarm-coder-team">
+            <span className="swarm-coder-team-label">
+              Coder team ({coderModels.length || 1}) — takes turns per task,
+              escalates on failure
+            </span>
+            <div className="swarm-coder-team-picks">
+              {models.map((m) => {
+                const active = coderModels.includes(m)
+                return (
+                  <button
+                    key={m}
+                    type="button"
+                    className={active ? 'chip chip-active' : 'chip'}
+                    onClick={() => {
+                      const next = active
+                        ? coderModels.filter((v) => v !== m)
+                        : [...coderModels, m]
+                      setCoderModels(next)
+                      localStorage.setItem(
+                        'syrudas.swarmCoderModels',
+                        JSON.stringify(next),
+                      )
+                    }}
+                  >
+                    {m}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
         </div>
       )}
 

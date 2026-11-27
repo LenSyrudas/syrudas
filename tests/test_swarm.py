@@ -224,3 +224,65 @@ class TestSwarmRuns:
 
     def test_stop_unknown_run_is_404(self, client, temp_db):
         assert client.post("/api/swarm/runs/nope/stop").status_code == 404
+
+
+class TestCoderEnsemble:
+    """Coder team plumbing: coder_models reach the run config and surface
+    in the /models response."""
+
+    def test_models_endpoint_surfaces_coder_models(self, client):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            (Path(tmpdir) / "main.py").write_text("# dummy")
+            (Path(tmpdir) / "config.json").write_text(
+                '{"model": "big", "coder_models": ["big", "small"]}'
+            )
+            os.environ["SYRUDAS_SWARM_PATH"] = tmpdir
+            try:
+                resp = client.get("/api/swarm/models")
+                assert resp.status_code == 200
+                assert resp.json()["coder_models"] == ["big", "small"]
+            finally:
+                del os.environ["SYRUDAS_SWARM_PATH"]
+
+    def test_models_endpoint_defaults_coder_models_empty(self, client):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            (Path(tmpdir) / "main.py").write_text("# dummy")
+            os.environ["SYRUDAS_SWARM_PATH"] = tmpdir
+            try:
+                resp = client.get("/api/swarm/models")
+                assert resp.json()["coder_models"] == []
+            finally:
+                del os.environ["SYRUDAS_SWARM_PATH"]
+
+    def test_write_run_config_passes_coder_models(self):
+        from server.routes.swarm import _write_run_config
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            (Path(tmpdir) / "config.json").write_text(
+                '{"model": "big", "agent_models": {"tester": "small"}}'
+            )
+            tmp = _write_run_config(
+                tmpdir, {"coder": "big"}, ["big", "small"]
+            )
+            try:
+                merged = json.loads(Path(tmp).read_text())
+                assert merged["coder_models"] == ["big", "small"]
+                assert merged["agent_models"]["coder"] == "big"
+                assert merged["agent_models"]["tester"] == "small"
+            finally:
+                os.unlink(tmp)
+
+    def test_write_run_config_without_coder_models_leaves_engine_default(self):
+        from server.routes.swarm import _write_run_config
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            (Path(tmpdir) / "config.json").write_text(
+                '{"model": "big", "coder_models": ["big"]}'
+            )
+            tmp = _write_run_config(tmpdir, {"reviewer": "small"})
+            try:
+                merged = json.loads(Path(tmp).read_text())
+                # no override: the engine's own coder_models survive untouched
+                assert merged["coder_models"] == ["big"]
+            finally:
+                os.unlink(tmp)

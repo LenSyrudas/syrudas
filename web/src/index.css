@@ -1561,6 +1561,41 @@ body {
   min-width: 150px;
 }
 
+.swarm-coder-team {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex-basis: 100%;
+}
+
+.swarm-coder-team-label {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.swarm-coder-team-picks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chip {
+  background: var(--bg-card);
+  color: var(--text-dim);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-size: 12px;
+  font-family: var(--font);
+  cursor: pointer;
+}
+
+.chip-active {
+  color: var(--text);
+  border-color: var(--accent, #7c6cff);
+  background: var(--accent-soft, rgba(124, 108, 255, 0.15));
+}
+
 .swarm-cards {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));

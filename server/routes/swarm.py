@@ -16,7 +16,7 @@ import shutil
 import sys
 import tempfile
 import urllib.request
-from typing import AsyncIterator, Dict, Optional
+from typing import AsyncIterator, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
@@ -39,6 +39,7 @@ class SwarmChatRequest(BaseModel):
     message: str
     workspace: Optional[str] = None
     agent_models: Optional[Dict[str, str]] = None
+    coder_models: Optional[List[str]] = None
 
 
 def _swarm_path() -> str:
@@ -81,7 +82,8 @@ def _swarm_config(path: str) -> dict:
         return {}
 
 
-def _write_run_config(path: str, agent_models: Dict[str, str]) -> str:
+def _write_run_config(path: str, agent_models: Dict[str, str],
+                      coder_models: Optional[List[str]] = None) -> str:
     """Layer the per-agent model picks over the swarm's config.json and
     write a temp config for this run. The caller deletes it when the
     subprocess exits."""
@@ -91,6 +93,12 @@ def _write_run_config(path: str, agent_models: Dict[str, str]) -> str:
         if agent in SWARM_AGENTS and model:
             merged[agent] = model
     cfg["agent_models"] = merged
+    # Coder ensemble: multiple models take turns implementing subtasks,
+    # with escalation when one dies. An empty list keeps the swarm's own
+    # config; ["__single__"] is not needed - omitting the field entirely
+    # preserves the engine default.
+    if coder_models:
+        cfg["coder_models"] = [m for m in coder_models if m]
     fd, tmp = tempfile.mkstemp(prefix="syrudas-swarm-", suffix=".json")
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(cfg, f)
@@ -126,7 +134,8 @@ async def swarm_models():
     if cfg.get("model"):
         defaults.setdefault("default", cfg["model"])
     return {"models": models, "agents": list(SWARM_AGENTS),
-            "defaults": defaults}
+            "defaults": defaults,
+            "coder_models": cfg.get("coder_models") or []}
 
 
 class _ActiveRun:
@@ -218,8 +227,9 @@ async def swarm_chat(req: SwarmChatRequest):
     # Per-agent model picks travel via a temp --config file layered over the
     # swarm's own config.json; deleted once the subprocess exits.
     run_config: Optional[str] = None
-    if req.agent_models:
-        run_config = _write_run_config(path, req.agent_models)
+    if req.agent_models or req.coder_models:
+        run_config = _write_run_config(path, req.agent_models or {},
+                                       req.coder_models)
         cmd += ["--config", run_config]
 
     try:

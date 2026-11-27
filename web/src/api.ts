@@ -328,6 +328,7 @@ export interface SwarmModels {
   models: string[]
   agents: string[]
   defaults: Record<string, string>
+  coder_models: string[]
 }
 
 export const swarmModels = () =>
@@ -341,6 +342,7 @@ export const swarmChat = (
   message: string,
   workspace?: string,
   agentModels?: Record<string, string>,
+  coderModels?: string[],
 ) =>
   fetch('/api/swarm/chat', {
     method: 'POST',
@@ -350,6 +352,7 @@ export const swarmChat = (
       workspace,
       agent_models:
         agentModels && Object.keys(agentModels).length ? agentModels : undefined,
+      coder_models: coderModels && coderModels.length ? coderModels : undefined,
     }),
   })
 
