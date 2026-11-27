@@ -1882,3 +1882,125 @@ input:focus {
   color: var(--danger);
   font-size: 13px;
 }
+
+/* ---------- model loader view ---------- */
+
+.gpu-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 12px;
+  margin: 14px 0;
+}
+
+.gpu-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px 16px;
+}
+
+.gpu-card-title {
+  font-weight: 600;
+  margin-bottom: 2px;
+}
+
+.gpu-card-mem {
+  color: var(--text-dim);
+  font-size: 13px;
+  margin-bottom: 8px;
+}
+
+.gpu-card-models {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  color: var(--text-dim);
+  font-size: 12px;
+}
+
+.gpu-card-models .chip {
+  cursor: default;
+}
+
+.loader-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 14px 0;
+}
+
+.loader-notice {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  padding: 10px 14px;
+  margin-bottom: 12px;
+}
+
+.loader-table {
+  width: 100%;
+  border-collapse: collapse;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.loader-table th,
+.loader-table td {
+  text-align: left;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+
+.loader-table th {
+  color: var(--text-dim);
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.loader-table tr:last-child td {
+  border-bottom: none;
+}
+
+.loader-table select,
+.loader-table input[type='number'] {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 5px 8px;
+  font-family: var(--font);
+  font-size: 13px;
+}
+
+.loader-ctx {
+  width: 96px;
+}
+
+.loader-model-cell {
+  font-size: 13px;
+  word-break: break-all;
+}
+
+.loader-off .loader-model-cell {
+  color: var(--text-dim);
+}
+
+.loader-err {
+  color: var(--warn);
+  font-size: 12px;
+  margin-top: 4px;
+}
+
+.loader-up {
+  color: var(--ok, #4caf50);
+  white-space: nowrap;
+}
+
+.loader-down {
+  color: var(--text-dim);
+  white-space: nowrap;
+}

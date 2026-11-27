@@ -6,6 +6,7 @@ import { PersonaPanel, TuningPopover } from './components/ChatControls'
 import ChatView from './components/ChatView'
 import CookbookView from './components/CookbookView'
 import EditorView from './components/EditorView'
+import LoaderView from './components/LoaderView'
 import ModelPicker from './components/ModelPicker'
 import SettingsView from './components/SettingsView'
 import Sidebar from './components/Sidebar'
@@ -21,8 +22,8 @@ function loadGenParams(): GenParams {
   }
 }
 
-type View = 'chat' | 'settings' | 'arena' | 'editor' | 'cookbook' | 'swarm'
-const VIEWS: View[] = ['chat', 'settings', 'arena', 'editor', 'cookbook', 'swarm']
+type View = 'chat' | 'settings' | 'arena' | 'editor' | 'cookbook' | 'swarm' | 'models'
+const VIEWS: View[] = ['chat', 'settings', 'arena', 'editor', 'cookbook', 'swarm', 'models']
 
 function App() {
   // restore where the user left off: the last view and open conversation
@@ -209,11 +210,13 @@ function App() {
           setActiveSwarmRunId(null)
           setView('swarm')
         }}
+        onModels={() => setView('models')}
         settingsActive={view === 'settings'}
         arenaActive={view === 'arena'}
         editorActive={view === 'editor'}
         cookbookActive={view === 'cookbook'}
         swarmActive={view === 'swarm'}
+        modelsActive={view === 'models'}
         swarmRuns={swarmRunList}
         activeSwarmRunId={activeSwarmRunId}
         onSelectSwarmRun={(id) => {
@@ -234,6 +237,8 @@ function App() {
           <EditorView providerId={providerId} model={model} />
         ) : view === 'cookbook' ? (
           <CookbookView />
+        ) : view === 'models' ? (
+          <LoaderView />
         ) : view === 'swarm' ? (
           <SwarmView
             handoff={swarmHandoff}

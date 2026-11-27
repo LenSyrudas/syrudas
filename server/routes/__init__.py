@@ -2,7 +2,8 @@ from fastapi import APIRouter
 
 from . import (
     approvals, arena, attachments, chat, conversations, cookbook, documents,
-    hardware, knowledge, mcp, memories, providers, runs, settings, swarm,
+    hardware, knowledge, loader, mcp, memories, providers, runs, settings,
+    swarm,
 )
 
 api_router = APIRouter(prefix="/api")
@@ -14,6 +15,7 @@ api_router.include_router(attachments.router)
 api_router.include_router(settings.router)
 api_router.include_router(memories.router)
 api_router.include_router(knowledge.router)
+api_router.include_router(loader.router)
 api_router.include_router(arena.router)
 api_router.include_router(documents.router)
 api_router.include_router(hardware.router)

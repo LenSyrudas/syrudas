@@ -619,3 +619,68 @@ export async function streamChat(
 ): Promise<void> {
   return streamNdjson('/api/chat', req, onEvent, signal)
 }
+
+// --- model loader (local GPU model hosting) ---
+
+export interface LoaderGpu {
+  index: number
+  name: string
+  total_mib: number
+  free_mib: number | null
+}
+
+export interface LoaderBackendStatus {
+  id: string
+  port: number
+  gpu: number
+  running: boolean
+  pid: number | null
+  restarts: number
+  last_error: string
+  uptime_s: number
+}
+
+export interface LoaderStatus {
+  state: 'ok' | 'degraded' | 'starting' | 'unavailable' | 'error'
+  backends: LoaderBackendStatus[]
+  error?: string
+}
+
+export interface LoaderBackendConfig {
+  id: string
+  path: string
+  port: number
+  gpu: number
+  enabled: boolean
+  ctx_size?: number
+  n_gpu_layers?: number
+  tensor_split?: string
+  alias?: string
+  [key: string]: unknown
+}
+
+export interface LoaderConfig {
+  backends: LoaderBackendConfig[]
+}
+
+export const loaderStatus = () =>
+  fetch('/api/loader/status').then((r) => json<LoaderStatus>(r))
+
+export const loaderGpus = () =>
+  fetch('/api/loader/gpus').then((r) => json<{ gpus: LoaderGpu[] }>(r))
+
+export const loaderConfig = () =>
+  fetch('/api/loader/config').then((r) => json<LoaderConfig>(r))
+
+export const saveLoaderConfig = (config: LoaderConfig) =>
+  fetch('/api/loader/config', {
+    method: 'PUT',
+    headers: jsonHeaders,
+    body: JSON.stringify(config),
+  }).then((r) => json<{ status: string; note?: string }>(r))
+
+/** Restart all backends from the saved config; can take minutes while models load. */
+export const reloadLoader = () =>
+  fetch('/api/loader/reload', { method: 'POST' }).then((r) =>
+    json<{ status: string; backends?: LoaderBackendStatus[] }>(r),
+  )

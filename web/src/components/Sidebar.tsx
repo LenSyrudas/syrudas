@@ -38,11 +38,13 @@ interface Props {
   onEditor: () => void
   onCookbook: () => void
   onSwarm?: () => void
+  onModels?: () => void
   settingsActive: boolean
   arenaActive: boolean
   editorActive: boolean
   cookbookActive: boolean
   swarmActive?: boolean
+  modelsActive?: boolean
   /** persisted swarm runs, listed under the conversations */
   swarmRuns?: SwarmRunSummary[]
   activeSwarmRunId?: string | null
@@ -62,11 +64,13 @@ export default function Sidebar({
   onEditor,
   onCookbook,
   onSwarm,
+  onModels,
   settingsActive,
   arenaActive,
   editorActive,
   cookbookActive,
   swarmActive,
+  modelsActive,
   swarmRuns,
   activeSwarmRunId,
   onSelectSwarmRun,
@@ -257,6 +261,9 @@ export default function Sidebar({
         </button>
         <button className={`btn btn-ghost ${swarmActive ? 'active' : ''}`} onClick={onSwarm}>
           🐝 Swarm
+        </button>
+        <button className={`btn btn-ghost ${modelsActive ? 'active' : ''}`} onClick={onModels}>
+          🖥 Models
         </button>
         <button className={`btn btn-ghost ${settingsActive ? 'active' : ''}`} onClick={onSettings}>
           ⚙ Settings
