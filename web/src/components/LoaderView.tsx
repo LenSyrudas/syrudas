@@ -409,7 +409,9 @@ export default function LoaderView() {
                             ? 'loading…'
                             : st?.manual_stop
                               ? 'stopped'
-                              : 'down'}
+                              : st?.lazy
+                                ? 'standby'
+                                : 'down'}
                         </span>
                       )}
                       {b.enabled && status?.state !== 'unavailable' && (

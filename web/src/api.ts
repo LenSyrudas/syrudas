@@ -640,6 +640,11 @@ export interface LoaderBackendStatus {
   uptime_s: number
   /** true when stopped via the dashboard; the watchdog leaves it down */
   manual_stop?: boolean
+  /** lazy backends stay cold until the first request, then auto-evict */
+  lazy?: boolean
+  ready?: boolean
+  evicted?: boolean
+  idle_s?: number
 }
 
 export interface LoaderStatus {
