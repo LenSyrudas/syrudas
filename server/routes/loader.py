@@ -6,9 +6,12 @@ models.json on disk so the dashboard works even while the loader is down.
 """
 import json
 import logging
+import os
+import re
 import subprocess
 import urllib.error
 import urllib.request
+from pathlib import Path
 from typing import Any, Optional
 
 from fastapi import APIRouter
@@ -168,3 +171,40 @@ async def loader_reload():
         return data
     except Exception as exc:
         return JSONResponse({"detail": str(exc)}, status_code=502)
+
+
+def _gguf_root() -> Path:
+    return Path(os.environ.get("SYRUDAS_GGUF_ROOT", r"D:\LLMs"))
+
+
+@router.get("/browse-ggufs")
+async def loader_browse_ggufs(root: Optional[str] = None):
+    """List .gguf files under the models root for the dashboard's
+    add-model picker. `root` overrides the default (env SYRUDAS_GGUF_ROOT
+    or D:\\LLMs) but must be an existing directory."""
+    base = Path(root) if root else _gguf_root()
+    if not base.is_dir():
+        return {"root": str(base), "files": []}
+    files = []
+    # multi-part GGUFs (foo-00001-of-00002.gguf) load via their first shard
+    # — llama.cpp finds the rest itself, so only shard 1 is a picker entry
+    shard = re.compile(r"-(\d{5})-of-\d{5}\.gguf$", re.IGNORECASE)
+    try:
+        for p in sorted(base.rglob("*.gguf")):
+            m = shard.search(p.name)
+            if m and m.group(1) != "00001":
+                continue
+            try:
+                size = p.stat().st_size
+            except OSError:
+                continue
+            files.append({
+                "path": str(p).replace("\\", "/"),
+                "name": p.name,
+                "size_gb": round(size / 1e9, 1),
+            })
+            if len(files) >= 500:
+                break
+    except OSError as exc:
+        return JSONResponse({"detail": str(exc)}, status_code=502)
+    return {"root": str(base).replace("\\", "/"), "files": files}

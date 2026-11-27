@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
+  browseGgufs,
   loaderConfig,
   loaderGpus,
   loaderStatus,
@@ -7,6 +8,7 @@ import {
   saveLoaderConfig,
 } from '../api'
 import type {
+  GgufFile,
   LoaderBackendConfig,
   LoaderBackendStatus,
   LoaderGpu,
@@ -15,6 +17,16 @@ import type {
 
 function gib(mib: number | null | undefined): string {
   return mib ? `${(mib / 1024).toFixed(1)} GB` : '—'
+}
+
+/** "Qwen3.8-27B-Q4_K_M.gguf" → "qwen3.8-27b" (quant/shard suffix stripped) */
+function deriveId(filename: string): string {
+  return filename
+    .replace(/\.gguf$/i, '')
+    .replace(/-\d{5}-of-\d{5}$/i, '')
+    .replace(/-(q[0-9][a-z0-9_]*|iq[0-9][a-z0-9_]*|f16|f32|bf16)$/i, '')
+    .toLowerCase()
+    .replace(/[\s_]+/g, '-')
 }
 
 function fmtUptime(s: number): string {
@@ -34,6 +46,11 @@ export default function LoaderView() {
   // local edits, keyed by backend id; merged into `config` on save
   const edits = useRef<Map<string, Partial<LoaderBackendConfig>>>(new Map())
   const [dirty, setDirty] = useState(false)
+  // add-model picker: lazily loaded GGUF listing + filter
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [ggufs, setGgufs] = useState<GgufFile[] | null>(null)
+  const [ggufRoot, setGgufRoot] = useState('')
+  const [ggufFilter, setGgufFilter] = useState('')
 
   const refreshStatus = useCallback(() => {
     loaderStatus()
@@ -96,6 +113,45 @@ export default function LoaderView() {
     } finally {
       setReloading(false)
     }
+  }
+
+  function openPicker() {
+    setPickerOpen(true)
+    if (ggufs === null) {
+      browseGgufs()
+        .then((d) => {
+          setGgufs(d.files)
+          setGgufRoot(d.root)
+        })
+        .catch((e) => setActionError(String(e)))
+    }
+  }
+
+  function addModel(f: GgufFile) {
+    if (!config) return
+    if (config.some((b) => b.path === f.path)) {
+      setNotice(`${f.name} is already in the config`)
+      return
+    }
+    // unique id: derive from the filename, then -2, -3… on collision
+    let id = deriveId(f.name) || 'model'
+    for (let n = 2; config.some((b) => b.id === id); n += 1) {
+      id = `${deriveId(f.name)}-${n}`
+    }
+    // next free port above the highest in use (router itself sits on 1240)
+    const port = Math.max(1250, ...config.map((b) => b.port || 0)) + 1
+    // pin to whichever GPU currently has the most free VRAM
+    const gpu = gpus.length
+      ? gpus.reduce((a, b) => ((b.free_mib ?? 0) > (a.free_mib ?? 0) ? b : a))
+          .index
+      : 0
+    setConfig([
+      ...config,
+      { id, path: f.path, port, gpu, enabled: true, n_gpu_layers: 99 },
+    ])
+    setDirty(true)
+    setNotice(`Added ${id} — Save & reload to start it`)
+    setPickerOpen(false)
   }
 
   const starting = status?.state === 'starting' || reloading
@@ -179,7 +235,56 @@ export default function LoaderView() {
             router: {status.state}
           </span>
         )}
+        <div className="topbar-spacer" />
+        <button
+          className="btn"
+          disabled={!config}
+          onClick={() => (pickerOpen ? setPickerOpen(false) : openPicker())}
+        >
+          {pickerOpen ? 'Close picker' : '＋ Add model'}
+        </button>
       </div>
+
+      {pickerOpen && (
+        <div className="gguf-picker">
+          <div className="gguf-picker-head">
+            <input
+              type="search"
+              placeholder="Filter GGUFs…"
+              aria-label="Filter GGUF files"
+              value={ggufFilter}
+              onChange={(e) => setGgufFilter(e.target.value)}
+            />
+            <span className="muted">{ggufRoot}</span>
+          </div>
+          {ggufs === null ? (
+            <div className="muted gguf-picker-empty">Scanning…</div>
+          ) : (
+            <div className="gguf-picker-list">
+              {ggufs
+                .filter((f) =>
+                  f.path.toLowerCase().includes(ggufFilter.toLowerCase()),
+                )
+                .map((f) => (
+                  <button
+                    key={f.path}
+                    className="gguf-row"
+                    onClick={() => addModel(f)}
+                    title={f.path}
+                  >
+                    <span className="gguf-row-name">{f.name}</span>
+                    <span className="gguf-row-size">{f.size_gb} GB</span>
+                  </button>
+                ))}
+              {ggufs.length === 0 && (
+                <div className="muted gguf-picker-empty">
+                  No .gguf files found under {ggufRoot}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {config && (
         <table className="loader-table">

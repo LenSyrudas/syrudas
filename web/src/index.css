@@ -2004,3 +2004,80 @@ input:focus {
   color: var(--text-dim);
   white-space: nowrap;
 }
+
+/* ---------- add-model picker ---------- */
+
+.gguf-picker {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  margin-bottom: 14px;
+  overflow: hidden;
+}
+
+.gguf-picker-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.gguf-picker-head input {
+  flex: 0 0 280px;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 6px 10px;
+  font-family: var(--font);
+  font-size: 13px;
+}
+
+.gguf-picker-head .muted {
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gguf-picker-list {
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.gguf-picker-empty {
+  padding: 16px;
+}
+
+.gguf-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 8px 14px;
+  background: none;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.gguf-row:hover {
+  background: var(--accent-dim);
+}
+
+.gguf-row-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gguf-row-size {
+  color: var(--text-dim);
+  flex-shrink: 0;
+}

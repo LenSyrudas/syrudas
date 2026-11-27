@@ -684,3 +684,14 @@ export const reloadLoader = () =>
   fetch('/api/loader/reload', { method: 'POST' }).then((r) =>
     json<{ status: string; backends?: LoaderBackendStatus[] }>(r),
   )
+
+export interface GgufFile {
+  path: string
+  name: string
+  size_gb: number
+}
+
+export const browseGgufs = () =>
+  fetch('/api/loader/browse-ggufs').then((r) =>
+    json<{ root: string; files: GgufFile[] }>(r),
+  )

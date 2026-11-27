@@ -3,7 +3,7 @@ import os
 import sys
 from pathlib import Path
 
-APP_VERSION = "1.5.0"
+APP_VERSION = "1.5.1"
 
 FROZEN = bool(getattr(sys, "frozen", False))
 

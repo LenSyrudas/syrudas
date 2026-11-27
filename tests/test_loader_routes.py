@@ -178,3 +178,30 @@ class TestReload:
         resp = client.post("/api/loader/reload")
         assert resp.status_code == 200
         assert resp.json() == {"status": "starting"}
+
+
+class TestBrowseGgufs:
+    def test_lists_ggufs_recursively(self, client, tmp_path):
+        (tmp_path / "org" / "model-a").mkdir(parents=True)
+        (tmp_path / "org" / "model-a" / "a.gguf").write_bytes(b"x" * 100)
+        (tmp_path / "b.gguf").write_bytes(b"y" * 200)
+        (tmp_path / "notes.txt").write_text("not a model")
+        resp = client.get(f"/api/loader/browse-ggufs?root={tmp_path}")
+        assert resp.status_code == 200
+        data = resp.json()
+        names = [f["name"] for f in data["files"]]
+        assert sorted(names) == ["a.gguf", "b.gguf"]
+        assert all(f["path"].find("\\") == -1 for f in data["files"])
+
+    def test_missing_root_returns_empty(self, client, tmp_path):
+        resp = client.get(
+            f"/api/loader/browse-ggufs?root={tmp_path / 'nope'}")
+        assert resp.status_code == 200
+        assert resp.json()["files"] == []
+
+    def test_skips_non_first_shards(self, client, tmp_path):
+        (tmp_path / "big-00001-of-00002.gguf").write_bytes(b"x")
+        (tmp_path / "big-00002-of-00002.gguf").write_bytes(b"x")
+        resp = client.get(f"/api/loader/browse-ggufs?root={tmp_path}")
+        names = [f["name"] for f in resp.json()["files"]]
+        assert names == ["big-00001-of-00002.gguf"]
