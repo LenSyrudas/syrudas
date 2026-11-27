@@ -130,7 +130,7 @@ class TestSwarmModels:
                 assert resp.status_code == 200
                 body = resp.json()
                 assert body["models"] == []
-                assert set(body["agents"]) == {"planner", "coder", "reviewer", "tester"}
+                assert set(body["agents"]) == {"planner", "coder", "reviewer", "tester", "polisher", "compiler", "explorer", "debugger", "archivist", "asset", "docs", "release"}
             finally:
                 del os.environ["SYRUDAS_SWARM_PATH"]
 

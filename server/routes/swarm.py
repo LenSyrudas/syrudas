@@ -30,7 +30,9 @@ DEFAULT_SWARM_PATH = "D:/Local Projects/codex-agent"
 
 # Agents the swarm routes models for. Anything not overridden falls back
 # to the swarm config's own mapping (or its default model).
-SWARM_AGENTS = ("planner", "coder", "reviewer", "tester")
+SWARM_AGENTS = ("planner", "coder", "reviewer", "tester", "polisher",
+                "compiler", "explorer", "debugger", "archivist",
+                "asset", "docs", "release")
 
 
 class SwarmChatRequest(BaseModel):

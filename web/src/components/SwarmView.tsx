@@ -71,6 +71,14 @@ const AGENT_LABELS: Record<string, string> = {
   coder: 'Coder',
   reviewer: 'Reviewer',
   tester: 'Tester',
+  polisher: 'Polisher',
+  compiler: 'Compiler',
+  explorer: 'Explorer',
+  debugger: 'Debugger',
+  archivist: 'Archivist',
+  asset: 'Asset',
+  docs: 'Docs',
+  release: 'Release',
 }
 
 const AGENT_ICONS: Record<string, string> = {
@@ -78,9 +86,17 @@ const AGENT_ICONS: Record<string, string> = {
   coder: '💻',
   reviewer: '🔍',
   tester: '🧪',
+  polisher: '✨',
+  compiler: '📦',
+  explorer: '🕹️',
+  debugger: '🩺',
+  archivist: '📚',
+  asset: '🎨',
+  docs: '📖',
+  release: '🚀',
 }
 
-const AGENT_ORDER = ['planner', 'coder', 'reviewer', 'tester']
+const AGENT_ORDER = ['planner', 'coder', 'reviewer', 'tester', 'asset', 'polisher', 'explorer', 'compiler', 'docs', 'release', 'debugger', 'archivist']
 
 // The CLI names its stages after pipeline phases; map them to the agent that
 // owns each phase so the cards light up as the run moves down the pipeline.
@@ -90,6 +106,14 @@ const STAGE_TO_AGENT: Record<string, string> = {
   review: 'reviewer',
   generate_tests: 'tester',
   run_tests: 'tester',
+  polish: 'polisher',
+  build: 'compiler',
+  explore: 'explorer',
+  debug_triage: 'debugger',
+  archive: 'archivist',
+  assets: 'asset',
+  docs: 'docs',
+  release: 'release',
 }
 
 type AgentState = 'idle' | 'running' | 'done' | 'failed'
