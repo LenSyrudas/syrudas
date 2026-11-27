@@ -208,3 +208,37 @@ async def loader_browse_ggufs(root: Optional[str] = None):
     except OSError as exc:
         return JSONResponse({"detail": str(exc)}, status_code=502)
     return {"root": str(base).replace("\\", "/"), "files": files}
+
+
+def _proxy_backend_action(bid: str, action: str):
+    """Shared start/stop proxy. The loader routes use a path converter,
+    so slashes in ids like 'qwen/qwen3.8-27b' pass through as-is."""
+    if not _loader_up():
+        spawned = ensure_model_loader()
+        return {"status": "starting" if spawned else "unavailable"}
+    try:
+        _, data = _proxy("POST", f"/admin/backends/{bid}/{action}",
+                         timeout=30)
+        return data
+    except urllib.error.HTTPError as e:
+        try:
+            detail = json.loads(e.read().decode("utf-8"))
+            if "error" in detail and "detail" not in detail:
+                detail = {"detail": detail["error"]}
+        except Exception:
+            detail = {"detail": str(e)}
+        return JSONResponse(detail, status_code=e.code)
+    except Exception as exc:
+        return JSONResponse({"detail": str(exc)}, status_code=502)
+
+
+@router.post("/backends/{bid:path}/start")
+async def loader_start_backend(bid: str):
+    """Start one backend (health polling happens in the background)."""
+    return _proxy_backend_action(bid, "start")
+
+
+@router.post("/backends/{bid:path}/stop")
+async def loader_stop_backend(bid: str):
+    """Stop one backend; the loader's watchdog leaves it down."""
+    return _proxy_backend_action(bid, "stop")

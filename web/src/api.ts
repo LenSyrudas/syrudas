@@ -638,6 +638,8 @@ export interface LoaderBackendStatus {
   restarts: number
   last_error: string
   uptime_s: number
+  /** true when stopped via the dashboard; the watchdog leaves it down */
+  manual_stop?: boolean
 }
 
 export interface LoaderStatus {
@@ -695,3 +697,15 @@ export const browseGgufs = () =>
   fetch('/api/loader/browse-ggufs').then((r) =>
     json<{ root: string; files: GgufFile[] }>(r),
   )
+
+/** Start one backend; it becomes healthy in the background. */
+export const startBackend = (id: string) =>
+  fetch(`/api/loader/backends/${encodeURIComponent(id)}/start`, {
+    method: 'POST',
+  }).then((r) => json<LoaderBackendStatus>(r))
+
+/** Stop one backend; the loader's watchdog leaves it down. */
+export const stopBackend = (id: string) =>
+  fetch(`/api/loader/backends/${encodeURIComponent(id)}/stop`, {
+    method: 'POST',
+  }).then((r) => json<LoaderBackendStatus>(r))

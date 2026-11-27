@@ -205,3 +205,38 @@ class TestBrowseGgufs:
         resp = client.get(f"/api/loader/browse-ggufs?root={tmp_path}")
         names = [f["name"] for f in resp.json()["files"]]
         assert names == ["big-00001-of-00002.gguf"]
+
+
+class TestBackendActions:
+    def test_start_proxies_with_slashed_id(self, client, monkeypatch):
+        monkeypatch.setattr(loader_routes, "_loader_up", lambda: True)
+        seen = {}
+
+        def fake_proxy(method, path, body=None, timeout=15.0):
+            seen["method"], seen["path"] = method, path
+            return 200, {"id": "qwen/qwen3.8-27b", "running": True}
+
+        monkeypatch.setattr(loader_routes, "_proxy", fake_proxy)
+        resp = client.post(
+            "/api/loader/backends/qwen/qwen3.8-27b/start")
+        assert resp.status_code == 200
+        assert resp.json()["running"] is True
+        assert seen == {"method": "POST",
+                        "path": "/admin/backends/qwen/qwen3.8-27b/start"}
+
+    def test_stop_proxies(self, client, monkeypatch):
+        monkeypatch.setattr(loader_routes, "_loader_up", lambda: True)
+        monkeypatch.setattr(loader_routes, "_proxy",
+                            lambda m, p, body=None, timeout=15.0:
+                            (200, {"id": "a/model", "running": False}))
+        resp = client.post("/api/loader/backends/a/model/stop")
+        assert resp.status_code == 200
+        assert resp.json()["running"] is False
+
+    def test_start_when_loader_down_starts_it(self, client, monkeypatch):
+        monkeypatch.setattr(loader_routes, "_loader_up", lambda: False)
+        monkeypatch.setattr(loader_routes, "ensure_model_loader",
+                            lambda: True)
+        resp = client.post("/api/loader/backends/a/model/start")
+        assert resp.status_code == 200
+        assert resp.json() == {"status": "starting"}

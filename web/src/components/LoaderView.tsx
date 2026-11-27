@@ -6,6 +6,8 @@ import {
   loaderStatus,
   reloadLoader,
   saveLoaderConfig,
+  startBackend,
+  stopBackend,
 } from '../api'
 import type {
   GgufFile,
@@ -51,6 +53,8 @@ export default function LoaderView() {
   const [ggufs, setGgufs] = useState<GgufFile[] | null>(null)
   const [ggufRoot, setGgufRoot] = useState('')
   const [ggufFilter, setGgufFilter] = useState('')
+  // ids with a start/stop call in flight — buttons disable and show progress
+  const [pending, setPending] = useState<Set<string>>(new Set())
 
   const refreshStatus = useCallback(() => {
     loaderStatus()
@@ -165,6 +169,28 @@ export default function LoaderView() {
     edits.current.delete(b.id)
     setDirty(true)
     setNotice(`Removed ${b.id} — Save & reload to apply`)
+  }
+
+  async function toggleBackend(b: LoaderBackendConfig) {
+    const st = statusOf(b.id)
+    setActionError('')
+    setPending((p) => new Set(p).add(b.id))
+    try {
+      if (st?.running) {
+        await stopBackend(b.id)
+      } else {
+        await startBackend(b.id)
+      }
+      refreshStatus()
+    } catch (e) {
+      setActionError(String(e))
+    } finally {
+      setPending((p) => {
+        const next = new Set(p)
+        next.delete(b.id)
+        return next
+      })
+    }
   }
 
   const starting = status?.state === 'starting' || reloading
@@ -368,18 +394,35 @@ export default function LoaderView() {
                   </td>
                   <td className="muted">{b.port}</td>
                   <td>
-                    {!b.enabled ? (
-                      <span className="muted">disabled</span>
-                    ) : st?.running ? (
-                      <span className="loader-up">
-                        ● up {fmtUptime(st.uptime_s)}
-                        {st.restarts > 0 ? ` · ${st.restarts} restarts` : ''}
-                      </span>
-                    ) : (
-                      <span className="loader-down">
-                        ○ {status?.state === 'starting' || reloading ? 'loading…' : 'down'}
-                      </span>
-                    )}
+                    <div className="loader-state-cell">
+                      {!b.enabled ? (
+                        <span className="muted">disabled</span>
+                      ) : st?.running ? (
+                        <span className="loader-up">
+                          ● up {fmtUptime(st.uptime_s)}
+                          {st.restarts > 0 ? ` · ${st.restarts} restarts` : ''}
+                        </span>
+                      ) : (
+                        <span className="loader-down">
+                          ○{' '}
+                          {pending.has(b.id) || status?.state === 'starting' || reloading
+                            ? 'loading…'
+                            : st?.manual_stop
+                              ? 'stopped'
+                              : 'down'}
+                        </span>
+                      )}
+                      {b.enabled && status?.state !== 'unavailable' && (
+                        <button
+                          className="btn btn-compact"
+                          disabled={pending.has(b.id) || reloading}
+                          title={st?.running ? `Stop ${b.id}` : `Start ${b.id}`}
+                          onClick={() => toggleBackend(b)}
+                        >
+                          {pending.has(b.id) ? '…' : st?.running ? 'Stop' : 'Start'}
+                        </button>
+                      )}
+                    </div>
                   </td>
                   <td>
                     <button
