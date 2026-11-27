@@ -154,6 +154,19 @@ export default function LoaderView() {
     setPickerOpen(false)
   }
 
+  function removeModel(b: LoaderBackendConfig) {
+    if (!config) return
+    const running = statusOf(b.id)?.running
+    const msg = running
+      ? `${b.id} is currently running — it stops on the next reload. Remove it from the config?`
+      : `Remove ${b.id} from the config?`
+    if (!confirm(msg)) return
+    setConfig(config.filter((x) => x.id !== b.id))
+    edits.current.delete(b.id)
+    setDirty(true)
+    setNotice(`Removed ${b.id} — Save & reload to apply`)
+  }
+
   const starting = status?.state === 'starting' || reloading
   const gpuName = (i: number) =>
     gpus.find((g) => g.index === i)?.name ?? `GPU ${i}`
@@ -296,6 +309,7 @@ export default function LoaderView() {
               <th>Ctx</th>
               <th>Port</th>
               <th>State</th>
+              <th />
             </tr>
           </thead>
           <tbody>
@@ -366,6 +380,17 @@ export default function LoaderView() {
                         ○ {status?.state === 'starting' || reloading ? 'loading…' : 'down'}
                       </span>
                     )}
+                  </td>
+                  <td>
+                    <button
+                      className="icon-btn"
+                      title={`Remove ${b.id}`}
+                      aria-label={`Remove ${b.id}`}
+                      disabled={reloading}
+                      onClick={() => removeModel(b)}
+                    >
+                      ✕
+                    </button>
                   </td>
                 </tr>
               )
