@@ -49,6 +49,10 @@ _setup_logging()
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await db.get_db()
+    # bring the swarm's model server up with the app (no-op when already
+    # running; never blocks startup)
+    from .model_loader import ensure_model_loader
+    ensure_model_loader()
     await auto_detect_providers()
     yield
     from .agent import drain_detached_writes
