@@ -631,13 +631,15 @@ export interface LoaderGpu {
 
 export interface LoaderBackendStatus {
   id: string
-  port: number
-  gpu: number
   running: boolean
-  pid: number | null
-  restarts: number
-  last_error: string
-  uptime_s: number
+  /** llama.cpp loader fields; runtimes like Ollama omit them */
+  port?: number
+  gpu?: number
+  pid?: number | null
+  restarts?: number
+  last_error?: string
+  uptime_s?: number
+  size_gb?: number
   /** true when stopped via the dashboard; the watchdog leaves it down */
   manual_stop?: boolean
   /** lazy backends stay cold until the first request, then auto-evict */
@@ -655,10 +657,12 @@ export interface LoaderStatus {
 
 export interface LoaderBackendConfig {
   id: string
-  path: string
-  port: number
-  gpu: number
   enabled: boolean
+  /** llama.cpp loader fields; runtimes like Ollama omit them */
+  path?: string
+  port?: number
+  gpu?: number
+  size_gb?: number
   ctx_size?: number
   n_gpu_layers?: number
   tensor_split?: string
@@ -668,7 +672,25 @@ export interface LoaderBackendConfig {
 
 export interface LoaderConfig {
   backends: LoaderBackendConfig[]
+  note?: string
 }
+
+/** What the active loader runtime can do; the dashboard renders from this. */
+export interface LoaderCapabilities {
+  active: string
+  capabilities: {
+    formats: string[]
+    gpu_pin: boolean
+    per_model_port: boolean
+    lazy_load: boolean
+    autostart: boolean
+    editable_config: boolean
+  }
+  drivers: { type_id: string; display_name: string }[]
+}
+
+export const loaderCapabilities = () =>
+  fetch('/api/loader/capabilities').then((r) => json<LoaderCapabilities>(r))
 
 export const loaderStatus = () =>
   fetch('/api/loader/status').then((r) => json<LoaderStatus>(r))

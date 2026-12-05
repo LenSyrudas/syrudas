@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   browseGgufs,
+  loaderCapabilities,
   loaderConfig,
   loaderGpus,
   loaderStatus,
@@ -13,6 +14,7 @@ import type {
   GgufFile,
   LoaderBackendConfig,
   LoaderBackendStatus,
+  LoaderCapabilities,
   LoaderGpu,
   LoaderStatus,
 } from '../api'
@@ -38,6 +40,7 @@ function fmtUptime(s: number): string {
 }
 
 export default function LoaderView() {
+  const [caps, setCaps] = useState<LoaderCapabilities | null>(null)
   const [gpus, setGpus] = useState<LoaderGpu[]>([])
   const [status, setStatus] = useState<LoaderStatus | null>(null)
   const [config, setConfig] = useState<LoaderBackendConfig[] | null>(null)
@@ -56,6 +59,17 @@ export default function LoaderView() {
   // ids with a start/stop call in flight — buttons disable and show progress
   const [pending, setPending] = useState<Set<string>>(new Set())
 
+  // What the active runtime can do. Until the capabilities call lands, assume
+  // the llama.cpp loader's full surface so its controls never flash hidden.
+  const c = caps?.capabilities
+  const gpuPin = c?.gpu_pin ?? true
+  const perPort = c?.per_model_port ?? true
+  const editable = c?.editable_config ?? true
+  const canAdd = (c?.formats.length ?? 1) > 0
+  const driverName = caps?.drivers.find(
+    (d) => d.type_id === caps.active,
+  )?.display_name
+
   const refreshStatus = useCallback(() => {
     loaderStatus()
       .then((s) => {
@@ -67,6 +81,9 @@ export default function LoaderView() {
 
   useEffect(() => {
     refreshStatus()
+    loaderCapabilities()
+      .then(setCaps)
+      .catch(() => {})
     loaderGpus()
       .then((d) => setGpus(d.gpus))
       .catch(() => {})
@@ -202,25 +219,34 @@ export default function LoaderView() {
       <div className="cookbook-head">
         <h1>🖥 Models</h1>
         <p className="muted">
-          Local model hosting: which GGUF runs where, pinned to which GPU.
-          Changes apply on <em>Save &amp; reload</em> — backends restart and
-          take a minute or two to come back.
+          {editable ? (
+            <>
+              Local model hosting: which GGUF runs where, pinned to which GPU.
+              Changes apply on <em>Save &amp; reload</em> — backends restart
+              and take a minute or two to come back.
+            </>
+          ) : (
+            <>
+              Local model hosting: which models are available and which are
+              loaded. This runtime manages its own model store, so the list is
+              read-only here.
+            </>
+          )}
         </p>
       </div>
 
       {loadError && <div className="cookbook-banner">{loadError}</div>}
       {status?.state === 'unavailable' && (
         <div className="cookbook-banner">
-          The model loader is not installed or could not be started. Set the
-          loader path via <code>SYRUDAS_MODEL_LOADER</code>.
+          The model loader is not installed or could not be started.
         </div>
       )}
 
       <div className="gpu-grid">
         {gpus.map((g) => {
-          const pinned = (config ?? []).filter(
-            (b) => b.enabled && b.gpu === g.index,
-          )
+          const pinned = gpuPin
+            ? (config ?? []).filter((b) => b.enabled && b.gpu === g.index)
+            : []
           return (
             <div key={g.index} className="gpu-card">
               <div className="gpu-card-title">
@@ -229,11 +255,15 @@ export default function LoaderView() {
               <div className="gpu-card-mem">
                 {gib(g.free_mib)} free / {gib(g.total_mib)}
               </div>
-              <div className="gpu-card-models">
-                {pinned.length === 0
-                  ? 'no enabled models pinned'
-                  : pinned.map((b) => <span key={b.id} className="chip">{b.id}</span>)}
-              </div>
+              {gpuPin && (
+                <div className="gpu-card-models">
+                  {pinned.length === 0
+                    ? 'no enabled models pinned'
+                    : pinned.map((b) => (
+                        <span key={b.id} className="chip">{b.id}</span>
+                      ))}
+                </div>
+              )}
             </div>
           )
         })}
@@ -249,42 +279,53 @@ export default function LoaderView() {
       {actionError && <div className="cookbook-banner">{actionError}</div>}
 
       <div className="loader-actions">
-        <button
-          className="btn btn-primary"
-          disabled={!dirty || reloading || !config}
-          onClick={saveAndReload}
-        >
-          {reloading ? 'Reloading…' : 'Save & reload'}
-        </button>
-        <button
-          className="btn"
-          disabled={reloading}
-          onClick={() => {
-            edits.current.clear()
-            setDirty(false)
-            loaderConfig()
-              .then((c) => setConfig(c.backends))
-              .catch((e) => setActionError(String(e)))
-          }}
-        >
-          Discard changes
-        </button>
+        {editable ? (
+          <>
+            <button
+              className="btn btn-primary"
+              disabled={!dirty || reloading || !config}
+              onClick={saveAndReload}
+            >
+              {reloading ? 'Reloading…' : 'Save & reload'}
+            </button>
+            <button
+              className="btn"
+              disabled={reloading}
+              onClick={() => {
+                edits.current.clear()
+                setDirty(false)
+                loaderConfig()
+                  .then((c) => setConfig(c.backends))
+                  .catch((e) => setActionError(String(e)))
+              }}
+            >
+              Discard changes
+            </button>
+          </>
+        ) : (
+          <span className="muted">
+            Read-only: this runtime manages its own model store.
+          </span>
+        )}
         {status && (
           <span className={`chip ${status.state === 'ok' ? 'chip-active' : ''}`}>
             router: {status.state}
           </span>
         )}
+        {driverName && <span className="chip">{driverName}</span>}
         <div className="topbar-spacer" />
-        <button
-          className="btn"
-          disabled={!config}
-          onClick={() => (pickerOpen ? setPickerOpen(false) : openPicker())}
-        >
-          {pickerOpen ? 'Close picker' : '＋ Add model'}
-        </button>
+        {editable && canAdd && (
+          <button
+            className="btn"
+            disabled={!config}
+            onClick={() => (pickerOpen ? setPickerOpen(false) : openPicker())}
+          >
+            {pickerOpen ? 'Close picker' : '＋ Add model'}
+          </button>
+        )}
       </div>
 
-      {pickerOpen && (
+      {pickerOpen && editable && canAdd && (
         <div className="gguf-picker">
           <div className="gguf-picker-head">
             <input
@@ -331,11 +372,11 @@ export default function LoaderView() {
             <tr>
               <th>On</th>
               <th>Model</th>
-              <th>GPU</th>
-              <th>Ctx</th>
-              <th>Port</th>
+              {gpuPin && <th>GPU</th>}
+              {editable && <th>Ctx</th>}
+              {perPort && <th>Port</th>}
               <th>State</th>
-              <th />
+              {editable && <th />}
             </tr>
           </thead>
           <tbody>
@@ -348,6 +389,7 @@ export default function LoaderView() {
                       type="checkbox"
                       checked={b.enabled}
                       aria-label={`Enable ${b.id}`}
+                      disabled={!editable}
                       onChange={(e) => edit(b.id, { enabled: e.target.checked })}
                     />
                   </td>
@@ -357,50 +399,64 @@ export default function LoaderView() {
                       <div className="loader-err">{st.last_error}</div>
                     ) : null}
                   </td>
-                  <td>
-                    <select
-                      value={b.gpu}
-                      aria-label={`GPU for ${b.id}`}
-                      onChange={(e) =>
-                        edit(b.id, { gpu: Number(e.target.value) })
-                      }
-                    >
-                      {(gpus.length ? gpus : [{ index: b.gpu, name: gpuName(b.gpu), total_mib: 0, free_mib: null }]).map(
-                        (g) => (
+                  {gpuPin && (
+                    <td>
+                      <select
+                        value={b.gpu ?? 0}
+                        aria-label={`GPU for ${b.id}`}
+                        disabled={!editable}
+                        onChange={(e) =>
+                          edit(b.id, { gpu: Number(e.target.value) })
+                        }
+                      >
+                        {(gpus.length
+                          ? gpus
+                          : [
+                              {
+                                index: b.gpu ?? 0,
+                                name: gpuName(b.gpu ?? 0),
+                                total_mib: 0,
+                                free_mib: null,
+                              },
+                            ]
+                        ).map((g) => (
                           <option key={g.index} value={g.index}>
                             {g.index}: {g.name}
                           </option>
-                        ),
-                      )}
-                    </select>
-                  </td>
-                  <td>
-                    <input
-                      className="loader-ctx"
-                      type="number"
-                      min={512}
-                      step={1024}
-                      value={b.ctx_size ?? ''}
-                      placeholder="default"
-                      aria-label={`Context size for ${b.id}`}
-                      onChange={(e) =>
-                        edit(b.id, {
-                          ctx_size: e.target.value
-                            ? Number(e.target.value)
-                            : undefined,
-                        })
-                      }
-                    />
-                  </td>
-                  <td className="muted">{b.port}</td>
+                        ))}
+                      </select>
+                    </td>
+                  )}
+                  {editable && (
+                    <td>
+                      <input
+                        className="loader-ctx"
+                        type="number"
+                        min={512}
+                        step={1024}
+                        value={b.ctx_size ?? ''}
+                        placeholder="default"
+                        aria-label={`Context size for ${b.id}`}
+                        onChange={(e) =>
+                          edit(b.id, {
+                            ctx_size: e.target.value
+                              ? Number(e.target.value)
+                              : undefined,
+                          })
+                        }
+                      />
+                    </td>
+                  )}
+                  {perPort && <td className="muted">{b.port}</td>}
                   <td>
                     <div className="loader-state-cell">
                       {!b.enabled ? (
                         <span className="muted">disabled</span>
                       ) : st?.running ? (
                         <span className="loader-up">
-                          ● up {fmtUptime(st.uptime_s)}
-                          {st.restarts > 0 ? ` · ${st.restarts} restarts` : ''}
+                          ● up
+                          {st.uptime_s != null ? ` ${fmtUptime(st.uptime_s)}` : ''}
+                          {st.restarts ? ` · ${st.restarts} restarts` : ''}
                         </span>
                       ) : (
                         <span className="loader-down">
@@ -426,17 +482,19 @@ export default function LoaderView() {
                       )}
                     </div>
                   </td>
-                  <td>
-                    <button
-                      className="icon-btn"
-                      title={`Remove ${b.id}`}
-                      aria-label={`Remove ${b.id}`}
-                      disabled={reloading}
-                      onClick={() => removeModel(b)}
-                    >
-                      ✕
-                    </button>
-                  </td>
+                  {editable && (
+                    <td>
+                      <button
+                        className="icon-btn"
+                        title={`Remove ${b.id}`}
+                        aria-label={`Remove ${b.id}`}
+                        disabled={reloading}
+                        onClick={() => removeModel(b)}
+                      >
+                        ✕
+                      </button>
+                    </td>
+                  )}
                 </tr>
               )
             })}
