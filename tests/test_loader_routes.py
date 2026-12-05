@@ -1,4 +1,10 @@
-"""Tests for the model-loader proxy routes (/api/loader/*)."""
+"""Tests for the model-loader proxy routes (/api/loader/*).
+
+The routes are a thin dispatch over the active loader driver, so these patch
+the driver's internals (its proxy, health check, config path) and the
+llama_cpp module's autostart hook - the same seams the pre-driver tests
+patched on the route module.
+"""
 import json
 import sys
 from pathlib import Path
@@ -12,7 +18,8 @@ if str(ROOT) not in sys.path:
 try:
     from fastapi.testclient import TestClient  # noqa: E402
     from server.main import app  # noqa: E402
-    from server.routes import loader as loader_routes  # noqa: E402
+    from server.loaders import get_driver  # noqa: E402
+    from server.loaders import llama_cpp  # noqa: E402
     _FASTAPI_AVAILABLE = True
 except Exception:  # pragma: no cover
     _FASTAPI_AVAILABLE = False
@@ -24,40 +31,44 @@ pytestmark = pytest.mark.skipif(
 
 
 @pytest.fixture
+def driver():
+    return get_driver()
+
+
+@pytest.fixture
 def client():
     return TestClient(app, base_url="http://localhost")
 
 
 @pytest.fixture
-def cfg_file(tmp_path, monkeypatch):
-    """Point the route at a temp models.json."""
+def cfg_file(tmp_path, monkeypatch, driver):
+    """Point the driver at a temp models.json."""
     path = tmp_path / "models.json"
     path.write_text(json.dumps({"backends": [
         {"id": "a/model", "port": 1251, "gpu": 0, "enabled": True},
     ]}), encoding="utf-8")
-    monkeypatch.setattr(loader_routes, "_config_path", lambda: path)
+    monkeypatch.setattr(driver, "_config_path", lambda: path)
     return path
 
 
 class TestStatus:
-    def test_starts_loader_when_down(self, client, monkeypatch):
-        monkeypatch.setattr(loader_routes, "_loader_up", lambda: False)
-        monkeypatch.setattr(loader_routes, "ensure_model_loader",
-                            lambda: True)
+    def test_starts_loader_when_down(self, client, monkeypatch, driver):
+        monkeypatch.setattr(driver, "_loader_up", lambda: False)
+        monkeypatch.setattr(llama_cpp, "ensure_model_loader", lambda: True)
         resp = client.get("/api/loader/status")
         assert resp.status_code == 200
         assert resp.json() == {"state": "starting", "backends": []}
 
-    def test_unavailable_when_loader_cannot_start(self, client, monkeypatch):
-        monkeypatch.setattr(loader_routes, "_loader_up", lambda: False)
-        monkeypatch.setattr(loader_routes, "ensure_model_loader",
-                            lambda: False)
+    def test_unavailable_when_loader_cannot_start(self, client, monkeypatch,
+                                                  driver):
+        monkeypatch.setattr(driver, "_loader_up", lambda: False)
+        monkeypatch.setattr(llama_cpp, "ensure_model_loader", lambda: False)
         resp = client.get("/api/loader/status")
         assert resp.status_code == 200
         assert resp.json()["state"] == "unavailable"
 
-    def test_ok_with_backends_when_up(self, client, monkeypatch):
-        monkeypatch.setattr(loader_routes, "_loader_up", lambda: True)
+    def test_ok_with_backends_when_up(self, client, monkeypatch, driver):
+        monkeypatch.setattr(driver, "_loader_up", lambda: True)
         backends = [{"id": "a/model", "running": True}]
 
         def fake_proxy(method, path, body=None, timeout=15.0):
@@ -67,7 +78,7 @@ class TestStatus:
                 return 200, {"backends": backends}
             raise AssertionError(f"unexpected path {path}")
 
-        monkeypatch.setattr(loader_routes, "_proxy", fake_proxy)
+        monkeypatch.setattr(driver, "_proxy", fake_proxy)
         resp = client.get("/api/loader/status")
         assert resp.status_code == 200
         data = resp.json()
@@ -82,8 +93,9 @@ class TestConfig:
         data = resp.json()
         assert data["backends"][0]["id"] == "a/model"
 
-    def test_get_missing_file_is_404(self, client, tmp_path, monkeypatch):
-        monkeypatch.setattr(loader_routes, "_config_path",
+    def test_get_missing_file_is_404(self, client, tmp_path, monkeypatch,
+                                     driver):
+        monkeypatch.setattr(driver, "_config_path",
                             lambda: tmp_path / "nope.json")
         resp = client.get("/api/loader/config")
         assert resp.status_code == 404
@@ -93,8 +105,8 @@ class TestConfig:
         assert resp.status_code == 400
 
     def test_put_writes_file_when_loader_down(self, client, cfg_file,
-                                              monkeypatch):
-        monkeypatch.setattr(loader_routes, "_loader_up", lambda: False)
+                                              monkeypatch, driver):
+        monkeypatch.setattr(driver, "_loader_up", lambda: False)
         body = {"backends": [
             {"id": "a/model", "port": 1251, "gpu": 0, "enabled": True},
             {"id": "b/model", "port": 1252, "gpu": 1, "enabled": False},
@@ -106,8 +118,8 @@ class TestConfig:
         assert [b["id"] for b in saved["backends"]] == ["a/model", "b/model"]
 
     def test_put_rejects_duplicate_ids_when_loader_down(
-            self, client, cfg_file, monkeypatch):
-        monkeypatch.setattr(loader_routes, "_loader_up", lambda: False)
+            self, client, cfg_file, monkeypatch, driver):
+        monkeypatch.setattr(driver, "_loader_up", lambda: False)
         body = {"backends": [
             {"id": "a/model", "port": 1251},
             {"id": "a/model", "port": 1252},
@@ -117,21 +129,21 @@ class TestConfig:
         assert "duplicate" in resp.json()["detail"]
 
     def test_put_rejects_empty_id_when_loader_down(
-            self, client, cfg_file, monkeypatch):
-        monkeypatch.setattr(loader_routes, "_loader_up", lambda: False)
+            self, client, cfg_file, monkeypatch, driver):
+        monkeypatch.setattr(driver, "_loader_up", lambda: False)
         resp = client.put("/api/loader/config",
                           json={"backends": [{"id": "  ", "port": 1}]})
         assert resp.status_code == 422
 
-    def test_put_proxies_to_loader_when_up(self, client, monkeypatch):
-        monkeypatch.setattr(loader_routes, "_loader_up", lambda: True)
+    def test_put_proxies_to_loader_when_up(self, client, monkeypatch, driver):
+        monkeypatch.setattr(driver, "_loader_up", lambda: True)
         seen = {}
 
         def fake_proxy(method, path, body=None, timeout=15.0):
             seen["method"], seen["path"], seen["body"] = method, path, body
             return 200, {"status": "saved"}
 
-        monkeypatch.setattr(loader_routes, "_proxy", fake_proxy)
+        monkeypatch.setattr(driver, "_proxy", fake_proxy)
         body = {"backends": [{"id": "a/model", "port": 1251}]}
         resp = client.put("/api/loader/config", json=body)
         assert resp.status_code == 200
@@ -141,11 +153,11 @@ class TestConfig:
 
 
 class TestGpus:
-    def test_passthrough_when_loader_up(self, client, monkeypatch):
-        monkeypatch.setattr(loader_routes, "_loader_up", lambda: True)
+    def test_passthrough_when_loader_up(self, client, monkeypatch, driver):
+        monkeypatch.setattr(driver, "_loader_up", lambda: True)
         gpus = {"gpus": [{"index": 0, "name": "RTX 4080",
                           "total_mib": 16375, "free_mib": 15000}]}
-        monkeypatch.setattr(loader_routes, "_proxy",
+        monkeypatch.setattr(driver, "_proxy",
                             lambda m, p, body=None, timeout=15.0:
                             (200, gpus))
         resp = client.get("/api/loader/gpus")
@@ -153,28 +165,27 @@ class TestGpus:
         assert resp.json() == gpus
 
     def test_empty_when_loader_down_and_no_binary(
-            self, client, tmp_path, monkeypatch):
-        monkeypatch.setattr(loader_routes, "_loader_up", lambda: False)
-        monkeypatch.setattr(loader_routes, "_loader_dir", lambda: tmp_path)
+            self, client, tmp_path, monkeypatch, driver):
+        monkeypatch.setattr(driver, "_loader_up", lambda: False)
+        monkeypatch.setattr(llama_cpp, "_loader_dir", lambda: tmp_path)
         resp = client.get("/api/loader/gpus")
         assert resp.status_code == 200
         assert resp.json() == {"gpus": []}
 
 
 class TestReload:
-    def test_proxies_reload_when_up(self, client, monkeypatch):
-        monkeypatch.setattr(loader_routes, "_loader_up", lambda: True)
-        monkeypatch.setattr(loader_routes, "_proxy",
+    def test_proxies_reload_when_up(self, client, monkeypatch, driver):
+        monkeypatch.setattr(driver, "_loader_up", lambda: True)
+        monkeypatch.setattr(driver, "_proxy",
                             lambda m, p, body=None, timeout=15.0:
                             (200, {"status": "reloading"}))
         resp = client.post("/api/loader/reload")
         assert resp.status_code == 200
         assert resp.json() == {"status": "reloading"}
 
-    def test_starts_loader_when_down(self, client, monkeypatch):
-        monkeypatch.setattr(loader_routes, "_loader_up", lambda: False)
-        monkeypatch.setattr(loader_routes, "ensure_model_loader",
-                            lambda: True)
+    def test_starts_loader_when_down(self, client, monkeypatch, driver):
+        monkeypatch.setattr(driver, "_loader_up", lambda: False)
+        monkeypatch.setattr(llama_cpp, "ensure_model_loader", lambda: True)
         resp = client.post("/api/loader/reload")
         assert resp.status_code == 200
         assert resp.json() == {"status": "starting"}
@@ -208,15 +219,15 @@ class TestBrowseGgufs:
 
 
 class TestBackendActions:
-    def test_start_proxies_with_slashed_id(self, client, monkeypatch):
-        monkeypatch.setattr(loader_routes, "_loader_up", lambda: True)
+    def test_start_proxies_with_slashed_id(self, client, monkeypatch, driver):
+        monkeypatch.setattr(driver, "_loader_up", lambda: True)
         seen = {}
 
         def fake_proxy(method, path, body=None, timeout=15.0):
             seen["method"], seen["path"] = method, path
             return 200, {"id": "qwen/qwen3.8-27b", "running": True}
 
-        monkeypatch.setattr(loader_routes, "_proxy", fake_proxy)
+        monkeypatch.setattr(driver, "_proxy", fake_proxy)
         resp = client.post(
             "/api/loader/backends/qwen/qwen3.8-27b/start")
         assert resp.status_code == 200
@@ -224,19 +235,29 @@ class TestBackendActions:
         assert seen == {"method": "POST",
                         "path": "/admin/backends/qwen/qwen3.8-27b/start"}
 
-    def test_stop_proxies(self, client, monkeypatch):
-        monkeypatch.setattr(loader_routes, "_loader_up", lambda: True)
-        monkeypatch.setattr(loader_routes, "_proxy",
+    def test_stop_proxies(self, client, monkeypatch, driver):
+        monkeypatch.setattr(driver, "_loader_up", lambda: True)
+        monkeypatch.setattr(driver, "_proxy",
                             lambda m, p, body=None, timeout=15.0:
                             (200, {"id": "a/model", "running": False}))
         resp = client.post("/api/loader/backends/a/model/stop")
         assert resp.status_code == 200
         assert resp.json()["running"] is False
 
-    def test_start_when_loader_down_starts_it(self, client, monkeypatch):
-        monkeypatch.setattr(loader_routes, "_loader_up", lambda: False)
-        monkeypatch.setattr(loader_routes, "ensure_model_loader",
-                            lambda: True)
+    def test_start_when_loader_down_starts_it(self, client, monkeypatch,
+                                              driver):
+        monkeypatch.setattr(driver, "_loader_up", lambda: False)
+        monkeypatch.setattr(llama_cpp, "ensure_model_loader", lambda: True)
         resp = client.post("/api/loader/backends/a/model/start")
         assert resp.status_code == 200
         assert resp.json() == {"status": "starting"}
+
+
+class TestCapabilities:
+    def test_reports_active_driver(self, client):
+        resp = client.get("/api/loader/capabilities")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["active"] == "llama_cpp"
+        assert data["capabilities"]["formats"] == ["gguf"]
+        assert any(d["type_id"] == "llama_cpp" for d in data["drivers"])
