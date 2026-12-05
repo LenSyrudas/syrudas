@@ -1,6 +1,6 @@
 # Syrudas AI: A Local-First AI Workspace with Pluggable Model Providers
 
-**Version {{VERSION}} · August 2026 · Len · MIT License**
+**Version {{VERSION}} · December 2026 · Len · MIT License**
 
 ---
 
@@ -24,11 +24,16 @@ time, showing you exactly what it proposes to do before it does it. It can also
 read your own documents, such as a folder of notes or reports, and answer
 questions about them without uploading anything.
 
+For bigger jobs it can hand a whole task to a small team of AIs — one
+plans the work, others write the code, another checks it, another tests
+it — and manage the local models that team runs on, starting them when
+they are needed and letting them go when they have been idle a while.
+
 The rest of this paper explains how the program is built and why. It is written
 for readers who want that level of detail. **Key terms**, immediately below,
 defines the technical vocabulary that recurs throughout; Sections 1 and 2 give
 the reasoning and the overall shape; the remaining sections take each part in
-turn, and Section 19 is a candid account of what the system does not yet do well.
+turn, and Section 21 is a candid account of what the system does not yet do well.
 
 ## Contents
 
@@ -53,6 +58,8 @@ turn, and Section 19 is a candid account of what the system does not yet do well
 | Retrieval | Searching your own documents for passages relevant to a question, and showing them to the model. |
 | Embedding | A numeric fingerprint of a passage of text, used to find passages with similar meaning. |
 | Prompt injection | Text hidden in a web page or document that tries to issue instructions to the AI as though you had written them. |
+| Agent swarm | A team of AIs with different jobs — planner, coders, reviewer, tester — that takes a whole task and loops until it works. |
+| Model loader | A small background service that starts and stops local models on your graphics cards, so a model uses memory only while it is needed. |
 | Loopback | The address `127.0.0.1`, meaning "this computer only" — unreachable from the network. |
 
 ## Abstract
@@ -61,7 +68,8 @@ Syrudas AI is a self-hosted AI workspace for Windows that runs entirely on the
 user's own machine. It offers streaming chat, an autonomous agent mode with
 tool use and Model Context Protocol (MCP) support, durable cross-conversation
 memory, local retrieval over the user's own files, a deep-research pipeline, a
-blind model-comparison arena, an AI-assisted writing editor, a hardware-aware
+multi-agent coding swarm, a GPU-aware model loader with a management
+dashboard, a blind model-comparison arena, an AI-assisted writing editor, a hardware-aware
 model cookbook, and an OpenAI-compatible endpoint that lets other tools use the
 same configured backends. What makes this breadth tractable for
 a single maintainer is a deliberate architectural bet: **the model is a
@@ -165,21 +173,33 @@ theme choices — is kept in the frontend's local storage (persisted across
 desktop restarts by the WebView2 storage path), so the app reopens exactly
 where the user left off.
 
+Two companion services sit just outside the process, both reached over
+loopback HTTP. The agent swarm (Section 19) is a separate command-line
+program the backend spawns once per run and streams events from; the model
+loader (Section 20) is a small service that runs the local models the swarm
+routes to. Neither is required — with either absent, the corresponding view
+says so plainly and the rest of the application is unaffected — and neither
+is absorbed into the server, because components that manage GPU processes
+and multi-agent subprocesses have their own failure modes and their own
+release cadence.
+
 ```
-┌────────────────────────────── SyrudasAI.exe ─────────────────────────────┐
-│  pywebview window (WebView2)                                             │
-│  └── React SPA  ── NDJSON/HTTP ──►  FastAPI (127.0.0.1:8040)             │
-│      chat · agent · research ·       ├── Host-guard middleware           │
-│      knowledge · arena · editor ·    ├── /api/chat · /api/research       │
-│      cookbook · settings             ├── /api/documents · /api/knowledge │
-│                                      ├── /api/arena · /api/cookbook      │
-│                                      ├── /v1  (OpenAI-compatible hub)    │
-│                                      ├── Agent loop ── builtin tools     │
-│                                      │        └────── MCP client ──► stdio servers
-│                                      └── Provider registry               │
-│                                             ├── openai_compat (builtin)  │
-│                                             └── plugins/*.py (drop-in)   │
-│  SQLite (syrudas.db) · data/workspace · plugins/                         │
+┌────────────────────────────── SyrudasAI.exe ──────────────────────────────┐
+│  pywebview window (WebView2)                                              │
+│  └── React SPA  ── NDJSON/HTTP ──►  FastAPI (127.0.0.1:8040)              │
+│      chat · agent · research ·       ├── Host-guard middleware            │
+│      knowledge · arena · editor ·    ├── /api/chat · /api/research        │
+│      swarm · models · cookbook ·     ├── /api/documents · /api/knowledge  │
+│      settings                          ├── /api/arena · /api/cookbook     │
+│                                      ├── /api/swarm ──► codex-agent CLI   │
+│                                      ├── /api/loader ──► model-loader     │
+│                                      ├── /v1  (OpenAI-compatible hub)     │
+│                                      ├── Agent loop ── builtin tools      │
+│                                      │   └── MCP client ──► stdio servers │
+│                                      └── Provider registry                │
+│                                             ├── openai_compat (builtin)   │
+│                                             └── plugins/*.py (drop-in)    │
+│  SQLite (syrudas.db) · data/workspace · plugins/                          │
 └───────────────────────────────────────────────────────────────────────────┘
                                              ▲
                                              │ Continue / aider / any
@@ -391,10 +411,15 @@ of the harder problems here and was, until recently, got wrong.
 Agent mode turns a conversation into a plan-act loop. The model receives the
 tool schemas alongside the conversation; any tool calls it returns are
 executed, their results appended as `tool` messages, and the loop repeats until
-the model stops calling tools or a step ceiling (fifteen) is reached. The step
-ceiling is a blunt instrument, but for a local tool it is the right kind of
-blunt: it guarantees termination without trying to be clever about what
-"stuck" means.
+the model stops calling tools or a step ceiling (1,000) is reached. The
+ceiling sits far above what a real run needs, because it is a backstop
+rather than a budget: ordinary runs end in a handful of steps, and the
+number exists so a stuck or looping model cannot run forever — a guarantee
+that matters more now that auto mode (below) can remove the per-call
+prompt that would otherwise interrupt a runaway. It remains a blunt
+instrument, but for a local tool it is the right kind of blunt: it
+guarantees termination without trying to be clever about what "stuck"
+means.
 
 The ceiling alone turned out not to be enough, because it bounds the *length* of a
 run without protecting the steps inside it. Two narrower guards sit under it, and
@@ -417,6 +442,7 @@ posture:
 | `shell` | Run a PowerShell command | **Per-call human approval** |
 | `file_read` / `file_list` | Read and list text files | Path sandbox |
 | `file_write` | Write a text file | Free in workspace; **approval** outside it |
+| `file_restore` | Undo an agent overwrite from its snapshot | Same gating as `file_write` |
 | `web_search` | DuckDuckGo search | — |
 | `web_fetch` | Fetch a URL as readable text | **Per-call approval**; refuses private IPs |
 | `memory_save` / `memory_delete` / `memory_search` | Durable facts | Ungated, fully user-visible |
@@ -432,7 +458,23 @@ Deny in the UI; the loop wakes and either runs the tool or reports "the user
 denied this tool call" as an ordinary tool result — so a denial redirects the
 model rather than crashing the run. Approvals have a timeout so an abandoned
 run cannot park forever, and they are single-shot: an unknown or already-used
-id is rejected. There is deliberately no "always allow."
+id is rejected.
+
+Two deliberate escapes sit above the per-call gate, both opt-in and both
+visible. Per-tool trust — "Always allow" on an approval prompt, or a list
+under Settings — exempts one named tool from prompting while every other
+tool stays gated. And the conversation's Auto toggle runs every gated tool
+immediately, turning agent mode into unattended operation for runs the
+user judges safe. Both leave evidence: an auto-approved call is marked with
+a lightning badge in the thread, on replay as well as live, so an
+unreviewed action is identifiable afterwards rather than indistinguishable
+from an approved one. The toggle is re-read at each gated call rather than
+once at the start of the run, so switching it off mid-run bites at the
+next call, not the next conversation. The earlier stance — no persistent
+allow, ever — was abandoned deliberately: a long, well-behaved run made
+the per-call prompt pure friction, and the honest answer turned out to be
+graduated trust with a visible audit trail, not a wall users would defeat
+by approving blindly.
 
 **The exit contract.** A loop that can be cancelled at any await needs a defined
 answer for every way it can end, because the assistant message carrying a turn's
@@ -531,6 +573,23 @@ One implementation subtlety earned its place in the code comments: each server
 connection is owned by a single dedicated asyncio task, because anyio cancel scopes
 must be entered and exited by the same task; other tasks only use the
 already-initialized session object.
+
+**Undo for the agent's own writes.** Every overwrite the file tools make
+first saves the previous contents under `data/snapshots/`, and a
+`file_restore` tool — gated exactly like `file_write`, since restoring is
+itself an overwrite — puts a snapshot back, snapshotting the current state
+first so a mistaken restore is just as undoable as the write was. This is
+the property that makes unattended operation defensible: an unreviewed
+write is never an unrecoverable one.
+
+**Pause, resume, and the queued follow-up.** A long run can be paused at a
+step boundary — mid-token the stream cannot stop cleanly — and resumed
+from the composer; the mechanism is the approval gate's own parked future,
+reused, and Stop still tears the run down from there. A message sent while
+a run is active queues behind it on a per-conversation lock instead of
+being refused, so a correction typed in haste arrives in order rather than
+being lost. The keyboard works throughout: Esc stops a run, Y and N answer
+an approval prompt.
 
 ## 7. Persistent memory
 
@@ -853,7 +912,10 @@ promise, and the posture is layered.
   local network.
 - **Model-initiated actions.** The genuinely dangerous capabilities — arbitrary
   shell, web fetch, file writes outside the workspace, and every MCP tool — are
-  each gated per call with no persistent allow. File access is deny-by-default
+  each gated per call by default, with two opt-in escapes — per-tool
+  trust and a per-conversation auto mode — that mark every unreviewed
+  call visibly, and with every overwrite the agent makes recoverable
+  from a snapshot (Section 6). File access is deny-by-default
   outside the workspace plus explicit grants, and writes that would destroy
   unread content are refused inside it (Section 6).
 - **Instruction/data separation.** Both loops now draw the boundary explicitly.
@@ -944,7 +1006,7 @@ remains the one control driven by pointer events alone. A user navigating by
 keyboard is well served today; a user listening is not yet, and the gap is
 specific enough to close — a live region on the transcript, message-level status
 announcements rather than per-token ones, and keyboard semantics on that card.
-That work, and a screen-reader pass to validate it, is Section 19 material.
+That work, and a screen-reader pass to validate it, is Section 21 material.
 
 ## 17. Testing and assurance
 
@@ -965,7 +1027,10 @@ Gemini wire protocols and for Ollama's native API; a deterministic fake
 embedder makes retrieval ranking meaningful without a model. Because the fakes
 sit only at the true boundaries — the network, the model — the suites verify
 the system's own behavior, and they need no network, no GPU, and no running
-model, so they run anywhere in seconds.
+model, so they run anywhere in seconds. The surfaces added since — auto
+mode and per-tool trust, pause and resume, the follow-up queue, and the
+swarm and loader routes — are covered the same way, each driving the real
+code against fakes.
 
 Cancellation is tested on the same principle, because it is the behavior least
 likely to be exercised by hand and the most expensive to get wrong. A dedicated
@@ -1130,7 +1195,113 @@ one caller entitled to. The guard also compares fully resolved paths on both sid
 because on a machine where the temp directory is reached through a symlink the
 unresolved comparison meant it never fired at all.
 
-## 19. Limitations and roadmap
+## 19. The agent swarm
+
+**In plain terms.** Hand a whole job — "build me a small tool that does X" —
+to a team of AIs with different jobs instead of one. A planner breaks the work
+down, one or more coders write the real files, a reviewer criticizes the
+result, a tester runs it, and the loop repeats until it passes. You can give
+each member of the team a different AI, watch the run as it happens, leave the
+page and come back to it later, or stop it.
+
+Agent mode (Section 6) is one model with tools; the swarm is a pipeline of
+role-specialized agents handed a whole task. The roster is twelve: planner,
+coder, reviewer, tester, polisher, compiler, explorer, debugger, archivist,
+asset, docs, release. Each role can be routed to a different model through
+per-agent pickers fed by the configured backends, and the coder role can be an
+*ensemble*: several models take subtasks round-robin, with escalation when one
+fails, so a weak model's bad patch is retried by a stronger one instead of
+sinking the run.
+
+The implementation is deliberately not an in-process subsystem. The swarm is a
+separate, stdlib-only CLI (`codex-agent`) that Syrudas spawns as a subprocess
+per run; the CLI emits one JSON event per stdout line, and the server forwards
+those lines verbatim as NDJSON, adding no framing of its own — stderr is
+wrapped in a synthetic event so the stream stays parseable and early failures
+surface in the UI instead of a silent hang. Per-run model picks travel as a
+temporary config file layered over the swarm's own configuration and deleted
+when the subprocess exits; nothing about the user's picks is written back into
+the swarm's files.
+
+The property that shaped the server code is that **a run outlives its page.**
+The consumer task that reads the subprocess owns it; HTTP streams merely
+subscribe. Navigating away detaches the stream, but the run finishes
+regardless — every event is appended to a run record in SQLite as it arrives,
+and the run appears in the sidebar while still running, to be re-attached,
+stopped, or deleted later. This is the same instinct as the chat pipeline's
+generation counter (Section 5), applied to a process the server does not
+control: the record on disk is the truth, and any view of it is replaceable.
+
+Two honesty notes. The swarm is an external dependency — the bridge looks for
+it at a configured path (an environment variable overrides the default) and
+the view says plainly when it is not there, rather than simulating a degraded
+mode. And the swarm's agents act under the CLI's own sandbox policy, not the
+per-call approval gate of Section 6: that gate belongs to the in-process
+agent, and a subprocess cannot park on its futures. Choosing to start a swarm
+run is the consent, and each run targets a workspace folder the user picks,
+which is where its writes land.
+
+## 20. The model loader and the Models dashboard
+
+**In plain terms.** Big local models take minutes to load and gigabytes of
+graphics memory each, and a machine with more than one graphics card can keep
+several ready at once — if something manages which model sits on which card. A
+small background service does that job, starting models when they are asked
+for and letting them go when they have been idle a while. A dashboard page
+shows what is running where, and lets you add a model you downloaded, pin one
+to a particular card, or stop one to free the memory — without editing
+configuration files by hand.
+
+Local multi-model serving has an operational problem the provider contract
+does not cover: somebody has to start the llama.cpp servers, assign them ports
+and GPUs, and keep them alive. That job belongs to the **model loader**, a
+standalone service holding one `llama-server` process per configured model.
+Syrudas treats it the same way it treats the swarm: an external service it
+knows how to speak to and to start, never a component it absorbs. On startup —
+and on any dashboard call that finds it down — the app health-checks the
+loader and spawns it detached when absent, under three rules: never block app
+startup, never start a second copy, never kill it on shutdown, because other
+clients (and the next launch) keep using it.
+
+The Models dashboard is the management surface, reached through proxy routes
+so the browser talks same-origin and never needs the loader's port. It shows
+the GPU inventory — queried through the loader when it is up, or by asking
+`llama-server` directly when it is down, so the page works in both states —
+and, per model: status, GPU pin, context size, enable flag, and
+start/stop/delete buttons backed by the loader's admin endpoints, with a
+warning when the model being deleted is the one currently serving. Saving the
+configuration reloads the loader; when the loader is down the dashboard edits
+`models.json` directly, behind a structural validation pass, so configuration
+is never hostage to the service being up.
+
+Adding a model is one click. The server walks the models folder for `.gguf`
+files — a multi-part model lists only its first shard, since llama.cpp finds
+the rest itself — and the picker derives an id, a free port, and the GPU with
+the most free memory, any of which the user can override before saving.
+
+The loader's newest behavior is laziness. Models boot on first use rather than
+all at startup, sit in a standby state the dashboard displays as such, and are
+evicted after an idle interval, so a machine with a dozen configured models
+only ever holds the few actually in use. That trades a slow first request per
+session for a permanently small memory footprint — the right trade for a
+personal machine, and a wrong one to hide, so the dashboard shows the state
+rather than pretending every configured model is loaded.
+
+The seam itself changed shape with this edition. The dashboard no longer
+speaks llama.cpp: every route dispatches through a **loader driver contract** —
+status, GPU inventory, config read/save, reload, per-model start/stop, and
+model-file discovery — with the external llama.cpp loader as the first driver
+and Ollama as the second, selected by an environment variable. The contract is
+the provider contract's idea applied one layer down: the runtime that serves
+the model is as replaceable as the model. A `capabilities` call tells the
+dashboard which controls a runtime supports — GPU pinning, per-model ports, an
+editable config, browsable weight files — so a runtime that cannot do a thing
+is never shown offering it: under Ollama the dashboard drops the pin and port
+columns and becomes an honest read-only list with start/stop. Adding another
+runtime (vLLM, LM Studio) is a new driver module, not a change to the routes
+or the view.
+
+## 21. Limitations and roadmap
 
 **In plain terms.** What this does not do well yet, written on purpose and in
 detail. Every project has a section like this; most leave it vague. First the
@@ -1158,7 +1329,16 @@ to it — and audio is not carried at all. The history is worth recording becaus
 this section is meant to be a ledger: the model catalogue once recommended a
 vision model the attachment endpoint then refused; the entry was first removed,
 and the capability itself has since shipped (Section 14). Key storage is
-plaintext on disk. Model *download* management is specific to Ollama.
+plaintext on disk. Model *download* management is specific to Ollama. The
+model-serving seam is now a driver contract (Section 20), but only two
+runtimes are implemented — the external llama.cpp loader and Ollama — the
+choice between them is an environment variable rather than a setting, and
+there is no drop-in driver scan as there is for providers. The swarm bridge
+and llama.cpp loader integration also presume external services at configured
+paths — the defaults point at folders on the maintainer's own machine until
+`SYRUDAS_SWARM_PATH` and `SYRUDAS_MODEL_LOADER` say otherwise — so both are
+single-machine setups that report their absence plainly rather than portable
+features.
 
 **Closed since the previous edition.** Six items this section previously listed as
 open are now done, and are named here rather than quietly dropped, because a
@@ -1171,6 +1351,16 @@ partial-view write-backs that silently destroyed the unread remainder of a file
 (Section 6). Image and video input is carried through the normalized message
 schema and translated at the provider edge (Section 14). And a run now has a
 record (below).
+
+This edition also reverses one stance the paper previously stated as a
+principle, and the same rule requires naming it: the approval gate is no
+longer absolute. Per-tool trust and a per-conversation auto mode now let
+gated tools run without the per-call prompt (Section 6) — adopted because
+long, well-behaved runs had made the prompt pure friction — and ship with
+the two properties that keep the change honest: every unreviewed call is
+visibly marked in the thread, and every overwrite keeps a snapshot with
+`file_restore` to undo it. Runs can also be paused at a step boundary, and
+a follow-up sent mid-run queues instead of being refused.
 
 **Runtime limitations.** These matter more day to day than the boundaries above. The
 file tools offer read, whole-file write, and list — no patch-style edit and no
@@ -1211,14 +1401,21 @@ share a persistence helper and little else, so a fix applied to one is not a fix
 to the other. The tool interface accepts arguments but no run context, which is
 the pinch point for several items above. Both are the kind of change that grows
 more expensive with every feature layered on top, which is an argument for doing
-them earlier than their urgency alone would suggest.
+them earlier than their urgency alone would suggest. A third seam arrived
+with this edition: the swarm and the model loader are separate codebases
+with their own release cadence, integrated by contract — stdout-JSON events
+one way, an admin API the other — rather than by shared code. That keeps
+them replaceable, but version skew across the three is currently checked
+by hand.
 
 **Direction.** In rough order of value: a patch-style file edit with pagination and
 search, which is the runtime limitation with the widest daily reach; schema
 validation of tool arguments at the dispatch boundary; run context threaded through
 the tool interface, which unblocks several of the above at once; OS-keychain key
 storage; and an optional local
-token on the `/v1` hub for shared machines. Productivity integrations — email,
+token on the `/v1` hub for shared machines; a real distribution story for
+the swarm and the loader, which today install by cloning two more
+repositories. Productivity integrations — email,
 calendar, notes — remain the largest gap relative to a full personal-assistant
 suite, and each is effectively its own subsystem that would be evaluated on its own
 terms rather than folded in for completeness.
@@ -1229,12 +1426,12 @@ forward, which is how six items came to move into "closed" at once. A roadmap
 inherited unread is worse than no roadmap: it tells the reader the project does not
 know what it has built.
 
-## 20. Conclusion
+## 22. Conclusion
 
 Syrudas AI is an argument, made in code, that a genuinely capable AI workspace —
-streaming chat, consent-gated agency, local retrieval, deep research, model
-comparison, a writing editor, protocol interoperability, and one-click
-distribution — fits inside a small, single-maintainer codebase
+streaming chat, consent-gated agency, a multi-agent swarm, GPU-aware local
+model serving, local retrieval, deep research, model comparison, a
+writing editor, protocol interoperability, and one-click distribution — fits inside a small, single-maintainer codebase
 when one abstraction is chosen well and enforced everywhere. Each feature in
 this paper is less an invention than a consequence: route it through the
 normalized model and the provider contract, and history, export, streaming, and
