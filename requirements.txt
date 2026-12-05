@@ -12,3 +12,5 @@ python-multipart==0.0.32
 # image/video attachments: downscale for the model payload, sample video frames
 pillow==12.3.0
 opencv-python-headless==5.1.0.95
+# test-only, but imported by scripts/test_pytest_suites.py, which CI runs
+pytest==9.1.1
