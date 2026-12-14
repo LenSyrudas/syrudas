@@ -138,6 +138,17 @@ export const exportConversationUrl = (id: string) => `/api/conversations/${id}/e
 export interface MemoryEntry {
   id: string
   content: string
+  kind: 'fact' | 'preference' | 'decision' | 'lesson'
+  scope: string
+  source_type: string
+  source_id: string | null
+  confidence: number
+  importance: number
+  status: 'active' | 'superseded'
+  supersedes_id: string | null
+  superseded_by_id: string | null
+  last_used_at: string | null
+  use_count: number
   created_at: string
   updated_at: string
 }
@@ -151,11 +162,204 @@ export const addMemory = (content: string) =>
     body: JSON.stringify({ content }),
   }).then((r) => json<MemoryEntry>(r))
 
+export const updateMemory = (id: string, content: string) =>
+  fetch(`/api/memories/${id}`, {
+    method: 'PATCH',
+    headers: jsonHeaders,
+    body: JSON.stringify({ content }),
+  }).then((r) => json<MemoryEntry>(r))
+
 export const deleteMemory = (id: string) =>
   fetch(`/api/memories/${id}`, { method: 'DELETE' }).then((r) => json<{ ok: boolean }>(r))
 
 export const clearMemories = () =>
   fetch('/api/memories', { method: 'DELETE' }).then((r) => json<{ deleted: number }>(r))
+
+export interface ConsolidationLesson {
+  memory_id: string | null
+  content: string
+  scope: string
+  signature: string
+  conversations: number
+  source_id?: string
+  confidence?: number
+}
+
+export interface ConsolidationResult {
+  episodes: number
+  groups: number
+  eligible: number
+  created: number
+  existing: number
+  skipped: number
+  created_success: number
+  created_failure: number
+  existing_success: number
+  existing_failure: number
+  dry_run: boolean
+  lessons: ConsolidationLesson[]
+}
+
+export const consolidateMemories = (scope?: string) =>
+  fetch('/api/memories/consolidate', {
+    method: 'POST',
+    headers: jsonHeaders,
+    body: JSON.stringify(scope ? { scope } : {}),
+  }).then((r) => json<ConsolidationResult>(r))
+
+export interface MemoryExport {
+  format: string
+  version: number
+  exported_at: string
+  memories: MemoryEntry[]
+}
+
+export interface MemoryImportResult {
+  imported: number
+  skipped: number
+  invalid: Array<{ index: number; error: string }>
+}
+
+export const exportMemories = () =>
+  fetch('/api/memories/export').then((r) => json<MemoryExport>(r))
+
+export const importMemories = (memories: unknown[]) =>
+  fetch('/api/memories/import', {
+    method: 'POST',
+    headers: jsonHeaders,
+    body: JSON.stringify({ memories }),
+  }).then((r) => json<MemoryImportResult>(r))
+
+// --- episodic memory ---
+
+export interface EpisodeAction {
+  name: string
+  ok: boolean
+  error?: string
+}
+
+export interface EpisodeEntry {
+  id: string
+  run_id: string
+  conversation_id: string
+  goal: string
+  summary: string
+  outcome: 'success' | 'partial'
+  worked: string
+  failed: string
+  lesson: string
+  actions: EpisodeAction[]
+  scope: string
+  model: string
+  steps: number
+  tool_count: number
+  duration_ms: number
+  last_used_at: string | null
+  use_count: number
+  created_at: string
+}
+
+export const listEpisodes = () => fetch('/api/episodes').then((r) => json<EpisodeEntry[]>(r))
+
+export const deleteEpisode = (id: string) =>
+  fetch(`/api/episodes/${id}`, { method: 'DELETE' }).then((r) => json<{ ok: boolean }>(r))
+
+export const clearEpisodes = () =>
+  fetch('/api/episodes', { method: 'DELETE' }).then((r) => json<{ deleted: number }>(r))
+
+// --- procedural memory (reviewed skills) ---
+
+export interface SkillStep {
+  step: number
+  tool: string
+  instruction: string
+}
+
+export interface SkillVersion {
+  id: string
+  skill_id: string
+  version: number
+  trigger_text: string
+  procedure: SkillStep[]
+  verification: string[]
+  source_episode_ids: string[]
+  signature: string
+  created_at: string
+}
+
+export interface SkillEntry {
+  id: string
+  slug: string
+  name: string
+  scope: string
+  status: 'candidate' | 'active' | 'disabled' | 'retired'
+  current_version: number
+  use_count: number
+  success_count: number
+  failure_count: number
+  consecutive_failures: number
+  last_outcome: 'success' | 'failure' | null
+  last_outcome_at: string | null
+  last_used_at: string | null
+  last_tested_at: string | null
+  last_test_status: 'passed' | 'failed' | null
+  last_test_report: string | null
+  trigger_text: string
+  procedure: SkillStep[]
+  verification: string[]
+  source_episode_ids: string[]
+  signature: string
+  created_at: string
+  updated_at: string
+}
+
+export interface SkillTestReport {
+  passed: boolean
+  errors: string[]
+  checked_tools: string[]
+  message: string
+}
+
+export interface SkillOutcome {
+  id: string
+  skill_id: string
+  version: number
+  outcome: 'success' | 'failure'
+  note: string
+  conversation_id: string | null
+  run_id: string | null
+  created_at: string
+}
+
+export interface SkillConsolidationReport {
+  skills: number
+  active: number
+  candidates: number
+  retired: number
+  outcomes: number
+}
+
+export const listSkills = () => fetch('/api/skills').then((r) => json<SkillEntry[]>(r))
+export const listSkillVersions = (id: string) =>
+  fetch(`/api/skills/${id}/versions`).then((r) => json<SkillVersion[]>(r))
+export const listSkillOutcomes = (id: string) =>
+  fetch(`/api/skills/${id}/outcomes`).then((r) => json<SkillOutcome[]>(r))
+export const consolidateSkills = () =>
+  fetch('/api/skills/consolidate', { method: 'POST' }).then((r) =>
+    json<SkillConsolidationReport>(r),
+  )
+export const testSkill = (id: string) =>
+  fetch(`/api/skills/${id}/test`, { method: 'POST' }).then((r) => json<SkillTestReport>(r))
+export const activateSkill = (id: string) =>
+  fetch(`/api/skills/${id}/activate`, { method: 'POST' }).then((r) => json<SkillEntry>(r))
+export const disableSkill = (id: string) =>
+  fetch(`/api/skills/${id}/disable`, { method: 'POST' }).then((r) => json<SkillEntry>(r))
+export const rollbackSkill = (id: string, version: number) =>
+  fetch(`/api/skills/${id}/rollback/${version}`, { method: 'POST' }).then((r) => json<SkillEntry>(r))
+export const deleteSkill = (id: string) =>
+  fetch(`/api/skills/${id}`, { method: 'DELETE' }).then((r) => json<{ ok: boolean }>(r))
+export const clearSkills = () =>
+  fetch('/api/skills', { method: 'DELETE' }).then((r) => json<{ deleted: number }>(r))
 
 // --- knowledge (local RAG) ---
 
@@ -324,11 +528,20 @@ export interface SwarmStatus {
 export const swarmStatus = () =>
   fetch('/api/swarm/status').then((r) => json<SwarmStatus>(r))
 
+export interface SwarmProfile {
+  id: string
+  name: string
+  description: string
+  agent_models: Record<string, string>
+  coder_models: string[]
+}
+
 export interface SwarmModels {
   models: string[]
   agents: string[]
   defaults: Record<string, string>
   coder_models: string[]
+  profiles: SwarmProfile[]
 }
 
 export const swarmModels = () =>

@@ -45,8 +45,19 @@ telemetry, no cloud component. The server binds to loopback and refuses anything
   **Anthropic (Claude)** and **Google (Gemini)** ship in [plugins/](plugins)
 - **Agent mode** — the model plans and calls tools: PowerShell (per-call approval),
   file read/write/list (workspace by default, plus folders you grant), web fetch and
-  search, and **persistent memory** — durable facts carried across conversations,
-  reviewable and deletable in Settings. The **Auto** toggle next to it switches to
+  search, and **persistent memory** — durable, scoped facts carried across
+  conversations, recalled by meaning and keywords, correctable with superseded
+  history, and reviewable or deletable in Settings. Completed tool-using runs also
+  produce searchable **episodes** recording what worked, what failed, and the
+  resulting lesson. Repeated success and failure patterns can be **consolidated**
+  into durable lesson memories that survive episode pruning and are recalled
+  like any other memory; the whole store exports and imports as JSON. Repeated
+  successes create inactive **skill candidates**;
+  user-tested and activated skills provide versioned, rollbackable workflows.
+  Verified outcomes after actual use build reliability history, new independent
+  successes consolidate candidate evidence, and two consecutive failures retire
+  a skill from recall until you explicitly test and reactivate it. The **Auto**
+  toggle next to it switches to
   auto mode: gated tools (shell, web fetch, writes outside the workspace) run
   without the per-call prompt, and auto-approved calls are marked ⚡ in the thread.
   Every overwrite the agent makes keeps the previous version under
@@ -156,7 +167,7 @@ Requirements: Windows, Python 3.13 (`py` launcher), Node.js 20+, and a model bac
 .\run_tests.ps1 # offline suites + frontend unit tests/lint/typecheck (what CI runs)
 ```
 
-`run_tests.ps1` runs the 26 offline suites — real code paths against fake providers and
+`run_tests.ps1` runs the 28 offline suites — real code paths against fake providers and
 embedders, no network, no GPU, seconds to finish. Add `-Smoke` to also run the suites
 that need a live model backend. `scripts\eval_agent.py` scores agent *behaviour* against
 a real model (which tools, in what order, how many steps) and is kept out of the default
@@ -235,6 +246,9 @@ server/            FastAPI backend
   agent.py         agent loop, approval gate, exit contract
   chat.py          history assembly, tool-output fencing, context trimming
   knowledge.py     indexing + embedding retrieval
+  memory.py        durable memory validation, hybrid recall, and corrections
+  episodes.py      completed-run distillation and episodic recall
+  skills.py        reviewed skill discovery, validation, versions, and recall
   research.py      deep-research pipeline
   cookbook.py      model catalog + Ollama pulls
   hardware.py      CPU/RAM/GPU detection

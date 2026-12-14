@@ -236,7 +236,7 @@ async def test_db_round_trip():
         again = await db.list_messages(conv["id"])
         assert len(again) == 2 and again[1]["attachments"] == atts, \
             "rollback must not drop attachments"
-        assert db.SCHEMA_VERSION == 4, "the attachments column should be migration v4"
+        assert db.SCHEMA_VERSION >= 4, "the attachments column requires migration v4 or later"
         print("db: attachments persist, rewind parses, rollback restores OK")
     finally:
         await db.close_db()

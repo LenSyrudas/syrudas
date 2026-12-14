@@ -1534,6 +1534,28 @@ body {
   box-sizing: border-box;
 }
 
+.swarm-profile {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  flex-basis: 100%;
+  padding-bottom: 4px;
+}
+
+.swarm-profile label {
+  min-width: 220px;
+}
+
+.swarm-profile-description {
+  flex: 1;
+  min-width: 260px;
+  padding-bottom: 7px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-dim);
+}
+
 .swarm-models {
   display: flex;
   flex-wrap: wrap;

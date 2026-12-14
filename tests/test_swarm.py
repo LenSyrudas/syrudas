@@ -286,3 +286,88 @@ class TestCoderEnsemble:
                 assert merged["coder_models"] == ["big"]
             finally:
                 os.unlink(tmp)
+
+
+class TestSwarmEnv:
+    """The swarm subprocess gets a hermetic pytest environment."""
+
+    def test_pytest_plugin_autoload_disabled_by_default(self, monkeypatch):
+        from server.routes.swarm import _swarm_env
+        monkeypatch.delenv("SYRUDAS_SWARM_PYTEST_PLUGINS", raising=False)
+        env = _swarm_env()
+        assert env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] == "1"
+
+    def test_opt_out_restores_default(self, monkeypatch):
+        from server.routes.swarm import _swarm_env
+        monkeypatch.setenv("SYRUDAS_SWARM_PYTEST_PLUGINS", "keep")
+        monkeypatch.delenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", raising=False)
+        env = _swarm_env()
+        assert "PYTEST_DISABLE_PLUGIN_AUTOLOAD" not in env
+
+    def test_env_does_not_mutate_os_environ(self, monkeypatch):
+        from server.routes.swarm import _swarm_env
+        monkeypatch.delenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", raising=False)
+        monkeypatch.delenv("SYRUDAS_SWARM_PYTEST_PLUGINS", raising=False)
+        _swarm_env()
+        assert "PYTEST_DISABLE_PLUGIN_AUTOLOAD" not in os.environ
+
+
+
+class TestSwarmProfiles:
+    """Reusable model presets and primary/backup model discovery."""
+
+    def test_models_endpoint_exposes_all_profiles(self, client):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            (Path(tmpdir) / "main.py").write_text("# dummy")
+            os.environ["SYRUDAS_SWARM_PATH"] = tmpdir
+            try:
+                resp = client.get("/api/swarm/models")
+                assert resp.status_code == 200
+                profiles = resp.json()["profiles"]
+                assert [p["id"] for p in profiles] == [
+                    "everyday", "heavy-coding", "reasoning"
+                ]
+            finally:
+                del os.environ["SYRUDAS_SWARM_PATH"]
+
+    def test_profiles_cover_every_agent(self):
+        from server.routes.swarm import SWARM_AGENTS, SWARM_PROFILES
+
+        for profile in SWARM_PROFILES:
+            assert set(profile["agent_models"]) == set(SWARM_AGENTS)
+            assert profile["coder_models"]
+            assert profile["name"] and profile["description"]
+
+    def test_heavy_profile_avoids_multi_model_memory_pressure(self):
+        from server.routes.swarm import QWEN_HEAVY, SWARM_PROFILES
+
+        heavy = next(p for p in SWARM_PROFILES if p["id"] == "heavy-coding")
+        assert heavy["coder_models"] == [QWEN_HEAVY]
+        assert set(heavy["agent_models"].values()) == {QWEN_HEAVY}
+
+    def test_models_come_only_from_the_swarm_endpoint(
+            self, client, monkeypatch):
+        """Backup-only ids are not offered: the swarm cannot route to them."""
+        from server.routes import swarm as swarm_routes
+
+        called = []
+
+        def fake_models(base_url):
+            called.append(base_url)
+            return ["qwen-main", "qwen-heavy"]
+
+        monkeypatch.setattr(swarm_routes, "_fetch_model_ids", fake_models)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            (Path(tmpdir) / "main.py").write_text("# dummy")
+            (Path(tmpdir) / "config.json").write_text(json.dumps({
+                "base_url": "http://primary/v1",
+                "base_url_lmstudio_backup": "http://backup/v1",
+            }))
+            os.environ["SYRUDAS_SWARM_PATH"] = tmpdir
+            try:
+                resp = client.get("/api/swarm/models")
+                assert resp.status_code == 200
+                assert resp.json()["models"] == ["qwen-main", "qwen-heavy"]
+                assert called == ["http://primary/v1"]
+            finally:
+                del os.environ["SYRUDAS_SWARM_PATH"]

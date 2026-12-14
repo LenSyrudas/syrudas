@@ -85,16 +85,87 @@ class TestStatus:
         assert data["state"] == "ok"
         assert data["backends"] == backends
 
+    def test_agent_managed_stop_is_standby_not_degraded(
+            self, client, monkeypatch, driver):
+        monkeypatch.setattr(driver, "_loader_up", lambda: True)
+        backends = [
+            {"id": "a/model", "running": False, "manual_stop": True},
+            {"id": "b/model", "running": True, "manual_stop": False},
+        ]
+
+        def fake_proxy(method, path, body=None, timeout=15.0):
+            if path == "/health":
+                return 200, {"status": "degraded"}
+            if path == "/admin/status":
+                return 200, {"backends": backends}
+            raise AssertionError(f"unexpected path {path}")
+
+        monkeypatch.setattr(driver, "_proxy", fake_proxy)
+        data = client.get("/api/loader/status").json()
+        assert data["state"] == "ok"
+        assert data["managed_standby"] == ["a/model"]
+
+    def test_lazy_backend_that_failed_to_boot_is_degraded(
+            self, client, monkeypatch, driver):
+        monkeypatch.setattr(driver, "_loader_up", lambda: True)
+        backends = [
+            {"id": "a/model", "running": False, "manual_stop": False,
+             "lazy": True, "last_error": "exited during load (code 1)"},
+            {"id": "b/model", "running": True, "manual_stop": False,
+             "lazy": False, "last_error": ""},
+        ]
+
+        def fake_proxy(method, path, body=None, timeout=15.0):
+            if path == "/admin/status":
+                return 200, {"backends": backends}
+            raise AssertionError(f"unexpected path {path}")
+
+        monkeypatch.setattr(driver, "_proxy", fake_proxy)
+        data = client.get("/api/loader/status").json()
+        assert data["state"] == "degraded"
+        assert data["failed"] == ["a/model"]
+
 
 class TestConfig:
-    def test_get_reads_models_json_from_disk(self, client, cfg_file):
+    def test_get_reads_models_json_from_disk(self, client, cfg_file,
+                                             monkeypatch, driver):
+        monkeypatch.setattr(driver, "_loader_up", lambda: False)
         resp = client.get("/api/loader/config")
         assert resp.status_code == 200
         data = resp.json()
         assert data["backends"][0]["id"] == "a/model"
 
+    def test_get_follows_the_running_loader_config(self, client, monkeypatch,
+                                                   driver):
+        """A loader started with an explicit --config is the one to show."""
+        monkeypatch.setattr(driver, "_loader_up", lambda: True)
+        seen = {}
+
+        def fake_proxy(method, path, body=None, timeout=15.0):
+            seen.update(method=method, path=path)
+            return 200, {"backends": [{"id": "live/model", "port": 1251}]}
+
+        monkeypatch.setattr(driver, "_proxy", fake_proxy)
+        resp = client.get("/api/loader/config")
+        assert resp.status_code == 200
+        assert resp.json()["backends"][0]["id"] == "live/model"
+        assert seen == {"method": "GET", "path": "/admin/config"}
+
+    def test_get_falls_back_to_disk_when_loader_config_fails(
+            self, client, cfg_file, monkeypatch, driver):
+        monkeypatch.setattr(driver, "_loader_up", lambda: True)
+
+        def failing_proxy(method, path, body=None, timeout=15.0):
+            raise RuntimeError("connection reset")
+
+        monkeypatch.setattr(driver, "_proxy", failing_proxy)
+        resp = client.get("/api/loader/config")
+        assert resp.status_code == 200
+        assert resp.json()["backends"][0]["id"] == "a/model"
+
     def test_get_missing_file_is_404(self, client, tmp_path, monkeypatch,
                                      driver):
+        monkeypatch.setattr(driver, "_loader_up", lambda: False)
         monkeypatch.setattr(driver, "_config_path",
                             lambda: tmp_path / "nope.json")
         resp = client.get("/api/loader/config")

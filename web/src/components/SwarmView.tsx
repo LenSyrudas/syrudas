@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { swarmChat, swarmModels, swarmRun, swarmStatus, swarmStopRun } from '../api'
+import { swarmChat, swarmModels, swarmRun, swarmStatus, swarmStopRun, type SwarmProfile } from '../api'
 
 // One line of the swarm CLI's NDJSON stream. The swarm emits its own event
 // names; we only special-case the ones the UI renders distinctly and dim the
@@ -189,6 +189,10 @@ export default function SwarmView({
   const [agentModels, setAgentModels] = useState<Record<string, string>>(loadAgentModels)
   // coder ensemble picks: multiple models take turns implementing subtasks
   const [coderModels, setCoderModels] = useState<string[]>(loadCoderModels)
+  const [profiles, setProfiles] = useState<SwarmProfile[]>([])
+  const [profileId, setProfileId] = useState(
+    () => localStorage.getItem('syrudas.swarmModelProfile') ?? 'custom',
+  )
   const listRef = useRef<HTMLDivElement>(null)
   const abortRef = useRef<AbortController | null>(null)
   // the run this view is live-streaming right now; a matching runId prop must
@@ -204,9 +208,38 @@ export default function SwarmView({
         setModels(m.models)
         setAgents(m.agents)
         setDefaults(m.defaults)
-        // First visit: seed the ensemble picks from the engine config's own
-        // coder_models so the UI matches what the swarm would do anyway.
-        if (!localStorage.getItem('syrudas.swarmCoderModels') && m.coder_models?.length) {
+        const nextProfiles = m.profiles ?? []
+        setProfiles(nextProfiles)
+        const savedProfileId = localStorage.getItem('syrudas.swarmModelProfile')
+        const savedProfile = nextProfiles.find((p) => p.id === savedProfileId)
+        // A profile already supplied the picks; the config.json fallback below
+        // must not overwrite them, or the label and the ensemble disagree.
+        let profileApplied = false
+        if (savedProfile) {
+          setAgentModels({ ...savedProfile.agent_models })
+          setCoderModels([...savedProfile.coder_models])
+          profileApplied = true
+        } else if (savedProfileId) {
+          setProfileId('custom')
+        } else if (
+          !localStorage.getItem('syrudas.swarmAgentModels') &&
+          !localStorage.getItem('syrudas.swarmCoderModels')
+        ) {
+          // First visit: the swarm's own config.json is the Everyday preset,
+          // so show those picks instead of a blank set of selects.
+          const everyday = nextProfiles.find((p) => p.id === 'everyday')
+          if (everyday) {
+            setProfileId(everyday.id)
+            setAgentModels({ ...everyday.agent_models })
+            setCoderModels([...everyday.coder_models])
+            profileApplied = true
+          }
+        }
+        // First visit with no profile (older backend): seed the ensemble picks
+        // from the engine config's own coder_models so the UI matches what the
+        // swarm would do anyway.
+        if (!profileApplied &&
+          !localStorage.getItem('syrudas.swarmCoderModels') && m.coder_models?.length) {
           setCoderModels(m.coder_models)
         }
         // Prune saved picks the endpoint no longer serves - a stale model id
@@ -375,6 +408,24 @@ export default function SwarmView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [handoff, status])
 
+  function markCustom() {
+    setProfileId('custom')
+    localStorage.removeItem('syrudas.swarmModelProfile')
+  }
+
+  function selectProfile(id: string) {
+    const profile = profiles.find((p) => p.id === id)
+    if (!profile) return
+    const nextAgents = { ...profile.agent_models }
+    const nextCoders = [...profile.coder_models]
+    setProfileId(id)
+    setAgentModels(nextAgents)
+    setCoderModels(nextCoders)
+    localStorage.setItem('syrudas.swarmModelProfile', id)
+    localStorage.setItem('syrudas.swarmAgentModels', JSON.stringify(nextAgents))
+    localStorage.setItem('syrudas.swarmCoderModels', JSON.stringify(nextCoders))
+  }
+
   async function send(override?: string) {
     const msg = (override ?? message).trim()
     if (!msg || running) return
@@ -449,6 +500,7 @@ export default function SwarmView({
 
   const unavailable = status !== null && !status.available
   const shownAgents = agents.length ? agents : AGENT_ORDER
+  const selectedProfile = profiles.find((p) => p.id === profileId)
   const statItems: [string, string][] = [
     [String(stats.files), 'Files written'],
     [stats.duration, 'Duration'],
@@ -540,12 +592,27 @@ export default function SwarmView({
 
       {agents.length > 0 && (
         <div className="swarm-models">
+          <div className="swarm-profile">
+            <label>
+              Model profile
+              <select value={profileId} onChange={(e) => selectProfile(e.target.value)}>
+                {profileId === 'custom' && <option value="custom" disabled>Custom</option>}
+                {profiles.map((profile) => (
+                  <option key={profile.id} value={profile.id}>{profile.name}</option>
+                ))}
+              </select>
+            </label>
+            <span className="swarm-profile-description">
+              {selectedProfile?.description ?? 'Individual role overrides are active.'}
+            </span>
+          </div>
           {agents.filter((a) => a !== 'coder').map((agent) => (
             <label key={agent}>
               {AGENT_LABELS[agent] ?? agent}
               <select
                 value={agentModels[agent] ?? ''}
                 onChange={(e) => {
+                  markCustom()
                   const next = { ...agentModels, [agent]: e.target.value }
                   if (!e.target.value) delete next[agent]
                   setAgentModels(next)
@@ -577,6 +644,7 @@ export default function SwarmView({
                     type="button"
                     className={active ? 'chip chip-active' : 'chip'}
                     onClick={() => {
+                      markCustom()
                       const next = active
                         ? coderModels.filter((v) => v !== m)
                         : [...coderModels, m]

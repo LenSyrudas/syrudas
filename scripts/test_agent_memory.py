@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT))
 TMP = Path(tempfile.mkdtemp(prefix="syrudas-memory-"))
 
 from server import db  # noqa: E402
+from server import memory as memory_service  # noqa: E402
 db.DB_PATH = TMP / "test.db"
 
 from server.agent import stream_agent_chat  # noqa: E402
@@ -25,7 +26,8 @@ from server.providers.base import ModelProvider  # noqa: E402
 from server.schemas import GenParams, Message, ModelInfo, StreamEvent, ToolCall, ToolSpec  # noqa: E402
 from server.tools import memory as memory_mod  # noqa: E402
 from server.tools.memory import (  # noqa: E402
-    MemoryDeleteTool, MemorySaveTool, MemorySearchTool, memory_prompt_block,
+    MemoryDeleteTool, MemorySaveTool, MemorySearchTool, MemoryUpdateTool,
+    memory_prompt_block,
 )
 
 
@@ -64,14 +66,28 @@ class FakeProvider(ModelProvider):
         yield StreamEvent(type="done")
 
 
+class FakeEmbedder:
+    """Two-dimensional embeddings with one unambiguous semantic match."""
+
+    async def embed(self, model, texts):
+        vectors = []
+        for text in texts:
+            lowered = text.casefold()
+            if any(word in lowered for word in ("container", "docker", "deploy")):
+                vectors.append([1.0, 0.0])
+            else:
+                vectors.append([0.0, 1.0])
+        return vectors
+
+
 def system_text(provider: FakeProvider) -> str:
     msgs = provider.calls[0]["messages"]
     return msgs[0].content if msgs and msgs[0].role == "system" else ""
 
 
-async def drive_agent(system_prompt: str = "") -> FakeProvider:
+async def drive_agent(system_prompt: str = "", user_message: str = "hi") -> FakeProvider:
     conv = await db.create_conversation("inst", "fake-model", True, system_prompt)
-    await db.add_message(conv["id"], "user", "hi")
+    await db.add_message(conv["id"], "user", user_message)
     provider = FakeProvider()
     async for _ in stream_agent_chat(conv, provider):
         pass
@@ -141,18 +157,19 @@ async def test_caps():
 async def test_agent_prompt_injection():
     await db.add_memory("User's project is called Syrudas")
 
-    provider = await drive_agent()
+    provider = await drive_agent(user_message="What is my project called?")
     sys_text = system_text(provider)
     assert "Saved memories" in sys_text and "project is called Syrudas" in sys_text
     assert "memory_save" in sys_text, "guideline about saving memories missing"
     offered = {t.name for t in provider.calls[0]["tools"]}
-    assert {"memory_save", "memory_delete", "memory_search"} <= offered
+    assert {"memory_save", "memory_update", "memory_delete", "memory_search"} <= offered
     from server.tools import builtin_tools
     assert not any(t.requires_approval for t in builtin_tools()
                    if t.name.startswith("memory_")), "memory tools must be ungated"
 
     # custom persona conversations still get memories appended after the persona
-    provider = await drive_agent(system_prompt="You are a pirate.")
+    provider = await drive_agent(
+        system_prompt="You are a pirate.", user_message="What is my project called?")
     sys_text = system_text(provider)
     assert sys_text.startswith("You are a pirate.")
     assert "project is called Syrudas" in sys_text
@@ -187,6 +204,7 @@ async def test_memory_save_through_agent_loop():
     msgs = await db.list_messages(conv["id"])
     assert any(m["role"] == "tool" and "Saved memory" in m["content"] for m in msgs), \
         "tool result must be persisted into the conversation"
+    assert await db.count_episodes() == 0, "memory-only actions must not create episodes"
     await db.clear_memories()
     print("agent loop: memory_save dispatched, ungated, result persisted OK")
 
@@ -205,6 +223,65 @@ async def test_plain_chat_never_sees_memories():
     print("plain chat: no memories, no tools OK")
 
 
+async def test_semantic_recall_and_scope():
+    original_resolver = memory_service.get_memory_embedder
+    embedder = FakeEmbedder()
+
+    async def resolve_embedder():
+        return embedder, "fake-embed", "fake/fake-embed"
+
+    memory_service.get_memory_embedder = resolve_embedder
+    try:
+        docker = await memory_service.save_memory(
+            "Deploy the stack with Docker Compose", kind="decision", scope="syrudas")
+        await memory_service.save_memory("User prefers tea over coffee", kind="preference")
+        stored = await db.get_memory(docker["id"], include_embedding=True)
+        assert stored["embedding"] and stored["embedding_model"] == "fake/fake-embed"
+
+        # No shared tokens: this result can only come from semantic similarity.
+        results = await memory_service.recall_memories(
+            "container deployment", scope="syrudas")
+        assert [m["id"] for m in results] == [docker["id"]], results
+        assert results[0]["semantic_score"] == 1.0
+        assert results[0]["lexical_score"] == 0.0
+
+        # Named scopes include global facts, but never leak another project's fact.
+        assert await memory_service.recall_memories("Docker", scope="other") == []
+        assert [m["id"] for m in await memory_service.recall_memories(
+            "tea", scope="syrudas")] != []
+    finally:
+        memory_service.get_memory_embedder = original_resolver
+        await db.clear_memories()
+    print("hybrid recall: semantic-only match, vectors, relevance, and scope isolation OK")
+
+
+async def test_correction_history_and_usage():
+    save, update = MemorySaveTool(), MemoryUpdateTool()
+    result = await save.run({
+        "content": "Preferred language is Python", "kind": "preference"})
+    old_id = result.split("[")[1].rstrip("]")
+    result = await update.run({"id": old_id, "content": "Preferred language is Rust"})
+    assert result.startswith("Corrected memory"), result
+    new_id = result.rsplit("[", 1)[1].rstrip("]")
+
+    old = await db.get_memory(old_id)
+    new = await db.get_memory(new_id)
+    assert old["status"] == "superseded" and old["superseded_by_id"] == new_id
+    assert new["status"] == "active" and new["supersedes_id"] == old_id
+    assert new["kind"] == "preference", "correction should inherit omitted metadata"
+    assert await db.count_memories() == 1
+    assert len(await db.list_memories()) == 2, "history must remain inspectable"
+
+    recalled = await memory_service.recall_memories("preferred language")
+    assert [m["content"] for m in recalled] == ["Preferred language is Rust"]
+    used = await db.get_memory(new_id)
+    assert used["use_count"] == 1 and used["last_used_at"]
+    assert (await update.run({"id": old_id, "content": "another correction"})).startswith(
+        "Error: no active memory"), "superseded history is not independently editable"
+    await db.clear_memories()
+    print("corrections: atomic supersession, inherited metadata, recall, and usage OK")
+
+
 def _bullet_chars(block: str) -> int:
     """Actual size of the memory lines in a rendered block, newlines included."""
     return sum(len(line) + 1 for line in block.splitlines() if line.startswith("- ["))
@@ -218,7 +295,7 @@ async def test_prompt_budget():
             await db.add_memory(f"memory number {i} " + "pad " * 10)
         block = await memory_prompt_block()
         assert "memory number 7" in block, "newest memory must always be shown"
-        assert "older memories not shown" in block
+        assert "additional active memories not shown" in block
         assert "memory_search" in block
         # the accounting must match _format's REAL rendered size - if the line
         # shape changes without the bookkeeping, this catches the silent breach
@@ -269,7 +346,23 @@ def test_routes():
     client.post("/api/memories", headers=local, json={"content": "b"})
     r = client.delete("/api/memories", headers=local)
     assert r.status_code == 200 and r.json()["deleted"] == 2
-    print("routes: add/list/delete/clear with validation OK")
+
+    original = client.post("/api/memories", headers=local, json={
+        "content": "Old release channel", "kind": "decision", "scope": "syrudas",
+    }).json()
+    r = client.patch(f"/api/memories/{original['id']}", headers=local,
+                     json={"content": "New release channel"})
+    assert r.status_code == 200, r.text
+    corrected = r.json()
+    assert corrected["supersedes_id"] == original["id"]
+    assert corrected["kind"] == "decision" and corrected["scope"] == "syrudas"
+    history = client.get("/api/memories", headers=local).json()
+    assert {m["status"] for m in history} == {"active", "superseded"}
+    assert all("embedding" not in m for m in history), "binary vectors must stay out of JSON"
+    assert client.patch("/api/memories/missing", headers=local,
+                        json={"content": "none"}).status_code == 404
+    assert client.delete("/api/memories", headers=local).json()["deleted"] == 2
+    print("routes: add/list/correct/delete/clear with validation and history OK")
 
 
 async def main():
@@ -279,6 +372,8 @@ async def main():
         await test_agent_prompt_injection()
         await test_memory_save_through_agent_loop()
         await test_plain_chat_never_sees_memories()
+        await test_semantic_recall_and_scope()
+        await test_correction_history_and_usage()
         await test_prompt_budget()
         # TestClient drives the app in its own event loop - hand the connection over
         await db.close_db()

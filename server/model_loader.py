@@ -12,6 +12,7 @@ Design rules:
 
 Environment:
 - SYRUDAS_MODEL_LOADER: loader directory (default D:/Local Projects/model-loader)
+- SYRUDAS_MODEL_LOADER_CONFIG: explicit models.json override
 - SYRUDAS_MODEL_LOADER_DISABLE=1: opt out entirely
 """
 import json
@@ -34,9 +35,37 @@ def _loader_dir() -> Path:
     return Path(os.environ.get("SYRUDAS_MODEL_LOADER", DEFAULT_LOADER_PATH))
 
 
+def _workspace_config_path() -> Path:
+    """The lifecycle config that ships with this repo's diagnostics."""
+    return (Path(__file__).resolve().parent.parent
+            / "diagnostics" / "gpu-routing" / "models.json")
+
+
+def _loader_config_path(loader_dir: Path) -> Path:
+    """Pick the config file an auto-started loader should serve.
+
+    The loader's own models.json is canonical: it is the file the Models
+    dashboard edits and the one this machine's GPU layout was tuned against.
+    The workspace copy under diagnostics/ is a scratch experiment, so it is
+    only a fallback for the standard loader directory when that directory has
+    no config yet. An explicit override always wins.
+    """
+    override = os.environ.get("SYRUDAS_MODEL_LOADER_CONFIG")
+    if override:
+        return Path(override)
+    own = loader_dir / "models.json"
+    if own.is_file():
+        return own
+    if loader_dir == Path(DEFAULT_LOADER_PATH):
+        workspace = _workspace_config_path()
+        if workspace.is_file():
+            return workspace
+    return own
+
+
 def _loader_port(loader_dir: Path) -> int:
     try:
-        data = json.loads((loader_dir / "models.json").read_text(
+        data = json.loads(_loader_config_path(loader_dir).read_text(
             encoding="utf-8"))
         return int(data.get("router_port", DEFAULT_PORT))
     except (OSError, ValueError):
@@ -103,12 +132,15 @@ def ensure_model_loader(spawn=subprocess.Popen) -> Optional[bool]:
             kwargs["creationflags"] = (
                 subprocess.CREATE_NO_WINDOW
                 | subprocess.CREATE_NEW_PROCESS_GROUP)
-        proc = spawn([*_python_cmd(), "loader.py"],
-                     cwd=str(loader_dir),
+        config_path = _loader_config_path(loader_dir)
+        cmd = [*_python_cmd(), "loader.py"]
+        if config_path != loader_dir / "models.json":
+            cmd += ["--config", str(config_path)]
+        proc = spawn(cmd, cwd=str(loader_dir),
                      stdout=log_fh, stderr=subprocess.STDOUT,
                      **kwargs)
-        log.info("model loader spawned (pid %d, port %d) — models will "
-                 "take a minute or two to load", proc.pid, port)
+        log.info("model loader spawned (pid %d, port %d) — backends follow "
+                 "their configured startup policy", proc.pid, port)
         return True
     except Exception as exc:  # noqa: BLE001 - autostart must never crash us
         log.warning("could not start the model loader: %s", exc)

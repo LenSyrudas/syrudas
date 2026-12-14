@@ -39,10 +39,12 @@ def truncate(text: str, limit: int) -> str:
 
 
 def builtin_tools() -> list[Tool]:
+    from .episodes import EpisodeSearchTool
     from .files import FileListTool, FileReadTool, FileRestoreTool, FileWriteTool
     from .knowledge import KnowledgeSearchTool
-    from .memory import MemoryDeleteTool, MemorySaveTool, MemorySearchTool
+    from .memory import MemoryDeleteTool, MemorySaveTool, MemorySearchTool, MemoryUpdateTool
     from .shell import ShellTool
+    from .skills import SkillReportTool, SkillSearchTool, SkillUseTool
     from .web import WebFetchTool, WebSearchTool
 
     return [
@@ -54,7 +56,12 @@ def builtin_tools() -> list[Tool]:
         WebFetchTool(),
         WebSearchTool(),
         MemorySaveTool(),
+        MemoryUpdateTool(),
         MemoryDeleteTool(),
         MemorySearchTool(),
+        EpisodeSearchTool(),
+        SkillSearchTool(),
+        SkillUseTool(),
+        SkillReportTool(),
         KnowledgeSearchTool(),
     ]

@@ -66,9 +66,92 @@ CREATE TABLE IF NOT EXISTS settings (
 CREATE TABLE IF NOT EXISTS memories (
     id TEXT PRIMARY KEY,
     content TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'fact',
+    scope TEXT NOT NULL DEFAULT 'global',
+    source_type TEXT NOT NULL DEFAULT 'user',
+    source_id TEXT,
+    confidence REAL NOT NULL DEFAULT 1.0,
+    importance REAL NOT NULL DEFAULT 0.5,
+    status TEXT NOT NULL DEFAULT 'active',
+    supersedes_id TEXT,
+    superseded_by_id TEXT,
+    last_used_at TEXT,
+    use_count INTEGER NOT NULL DEFAULT 0,
+    embedding BLOB,
+    embedding_model TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS episodes (
+    id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL UNIQUE,
+    conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    goal TEXT NOT NULL,
+    summary TEXT NOT NULL DEFAULT '',
+    outcome TEXT NOT NULL,
+    worked TEXT NOT NULL DEFAULT '',
+    failed TEXT NOT NULL DEFAULT '',
+    lesson TEXT NOT NULL DEFAULT '',
+    actions TEXT NOT NULL DEFAULT '[]',
+    scope TEXT NOT NULL DEFAULT 'global',
+    model TEXT NOT NULL DEFAULT '',
+    steps INTEGER NOT NULL DEFAULT 0,
+    tool_count INTEGER NOT NULL DEFAULT 0,
+    duration_ms INTEGER NOT NULL DEFAULT 0,
+    embedding BLOB,
+    embedding_model TEXT,
+    last_used_at TEXT,
+    use_count INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_episodes_recall ON episodes(outcome, created_at);
+CREATE TABLE IF NOT EXISTS skills (
+    id TEXT PRIMARY KEY,
+    slug TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    scope TEXT NOT NULL DEFAULT 'global',
+    status TEXT NOT NULL DEFAULT 'candidate',
+    current_version INTEGER NOT NULL DEFAULT 1,
+    use_count INTEGER NOT NULL DEFAULT 0,
+    success_count INTEGER NOT NULL DEFAULT 0,
+    failure_count INTEGER NOT NULL DEFAULT 0,
+    consecutive_failures INTEGER NOT NULL DEFAULT 0,
+    last_outcome TEXT,
+    last_outcome_at TEXT,
+    last_used_at TEXT,
+    last_tested_at TEXT,
+    last_test_status TEXT,
+    last_test_report TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS skill_versions (
+    id TEXT PRIMARY KEY,
+    skill_id TEXT NOT NULL REFERENCES skills(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,
+    trigger_text TEXT NOT NULL,
+    procedure TEXT NOT NULL,
+    verification TEXT NOT NULL,
+    source_episode_ids TEXT NOT NULL DEFAULT '[]',
+    signature TEXT NOT NULL,
+    embedding BLOB,
+    embedding_model TEXT,
+    created_at TEXT NOT NULL,
+    UNIQUE(skill_id, version)
+);
+CREATE TABLE IF NOT EXISTS skill_outcomes (
+    id TEXT PRIMARY KEY,
+    skill_id TEXT NOT NULL REFERENCES skills(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,
+    outcome TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    conversation_id TEXT REFERENCES conversations(id) ON DELETE CASCADE,
+    run_id TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_skill_outcomes_skill
+    ON skill_outcomes(skill_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_skills_recall ON skills(status, scope);
 CREATE TABLE IF NOT EXISTS knowledge_sources (
     id TEXT PRIMARY KEY,
     path TEXT NOT NULL UNIQUE,
@@ -173,11 +256,136 @@ async def _add_attachments_column(conn: aiosqlite.Connection) -> None:
         await conn.execute("ALTER TABLE messages ADD COLUMN attachments TEXT")
 
 
+async def _add_memory_brain_columns(conn: aiosqlite.Connection) -> None:
+    """Add durable-learning metadata without discarding existing memories."""
+    cols = {r["name"] for r in await conn.execute_fetchall("PRAGMA table_info(memories)")}
+    additions = {
+        "kind": "TEXT NOT NULL DEFAULT 'fact'",
+        "scope": "TEXT NOT NULL DEFAULT 'global'",
+        "source_type": "TEXT NOT NULL DEFAULT 'user'",
+        "source_id": "TEXT",
+        "confidence": "REAL NOT NULL DEFAULT 1.0",
+        "importance": "REAL NOT NULL DEFAULT 0.5",
+        "status": "TEXT NOT NULL DEFAULT 'active'",
+        "supersedes_id": "TEXT",
+        "superseded_by_id": "TEXT",
+        "last_used_at": "TEXT",
+        "use_count": "INTEGER NOT NULL DEFAULT 0",
+        "embedding": "BLOB",
+        "embedding_model": "TEXT",
+    }
+    for col, declaration in additions.items():
+        if col not in cols:
+            # Column names and declarations are fixed above, never user input.
+            await conn.execute(f"ALTER TABLE memories ADD COLUMN {col} {declaration}")  # noqa: S608
+    await conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_memories_recall"
+        " ON memories(status, scope, created_at)")
+
+
+async def _add_episodes_table(conn: aiosqlite.Connection) -> None:
+    """Create the episodic store without changing existing memory rows."""
+    await conn.executescript("""
+        CREATE TABLE IF NOT EXISTS episodes (
+            id TEXT PRIMARY KEY,
+            run_id TEXT NOT NULL UNIQUE,
+            conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+            goal TEXT NOT NULL,
+            summary TEXT NOT NULL DEFAULT '',
+            outcome TEXT NOT NULL,
+            worked TEXT NOT NULL DEFAULT '',
+            failed TEXT NOT NULL DEFAULT '',
+            lesson TEXT NOT NULL DEFAULT '',
+            actions TEXT NOT NULL DEFAULT '[]',
+            scope TEXT NOT NULL DEFAULT 'global',
+            model TEXT NOT NULL DEFAULT '',
+            steps INTEGER NOT NULL DEFAULT 0,
+            tool_count INTEGER NOT NULL DEFAULT 0,
+            duration_ms INTEGER NOT NULL DEFAULT 0,
+            embedding BLOB,
+            embedding_model TEXT,
+            last_used_at TEXT,
+            use_count INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_episodes_recall ON episodes(outcome, created_at);
+    """)
+
+
+async def _add_skills_tables(conn: aiosqlite.Connection) -> None:
+    """Create versioned procedural memory without activating learned workflows."""
+    await conn.executescript("""
+        CREATE TABLE IF NOT EXISTS skills (
+            id TEXT PRIMARY KEY,
+            slug TEXT NOT NULL UNIQUE,
+            name TEXT NOT NULL,
+            scope TEXT NOT NULL DEFAULT 'global',
+            status TEXT NOT NULL DEFAULT 'candidate',
+            current_version INTEGER NOT NULL DEFAULT 1,
+            use_count INTEGER NOT NULL DEFAULT 0,
+            last_used_at TEXT,
+            last_tested_at TEXT,
+            last_test_status TEXT,
+            last_test_report TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS skill_versions (
+            id TEXT PRIMARY KEY,
+            skill_id TEXT NOT NULL REFERENCES skills(id) ON DELETE CASCADE,
+            version INTEGER NOT NULL,
+            trigger_text TEXT NOT NULL,
+            procedure TEXT NOT NULL,
+            verification TEXT NOT NULL,
+            source_episode_ids TEXT NOT NULL DEFAULT '[]',
+            signature TEXT NOT NULL,
+            embedding BLOB,
+            embedding_model TEXT,
+            created_at TEXT NOT NULL,
+            UNIQUE(skill_id, version)
+        );
+        CREATE INDEX IF NOT EXISTS idx_skills_recall ON skills(status, scope);
+    """)
+
+
+async def _add_skill_outcomes(conn: aiosqlite.Connection) -> None:
+    """Add measured skill feedback while preserving all learned workflows."""
+    cols = {r["name"] for r in await conn.execute_fetchall("PRAGMA table_info(skills)")}
+    additions = {
+        "success_count": "INTEGER NOT NULL DEFAULT 0",
+        "failure_count": "INTEGER NOT NULL DEFAULT 0",
+        "consecutive_failures": "INTEGER NOT NULL DEFAULT 0",
+        "last_outcome": "TEXT",
+        "last_outcome_at": "TEXT",
+    }
+    for col, declaration in additions.items():
+        if col not in cols:
+            await conn.execute(f"ALTER TABLE skills ADD COLUMN {col} {declaration}")  # noqa: S608
+    await conn.executescript("""
+        CREATE TABLE IF NOT EXISTS skill_outcomes (
+            id TEXT PRIMARY KEY,
+            skill_id TEXT NOT NULL REFERENCES skills(id) ON DELETE CASCADE,
+            version INTEGER NOT NULL,
+            outcome TEXT NOT NULL,
+            note TEXT NOT NULL DEFAULT '',
+            conversation_id TEXT REFERENCES conversations(id) ON DELETE CASCADE,
+            run_id TEXT,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_skill_outcomes_skill
+            ON skill_outcomes(skill_id, created_at);
+    """)
+
+
 MIGRATIONS = [
     _add_token_columns,        # 0 -> 1: per-message token accounting
     _add_auto_approve_column,  # 1 -> 2: per-conversation auto-approve for agent runs
     _add_auto_approved_column,  # 2 -> 3: tool results remember they ran unreviewed
     _add_attachments_column,   # 3 -> 4: user messages can carry images/videos
+    _add_memory_brain_columns,  # 4 -> 5: scoped, correctable, semantic memories
+    _add_episodes_table,        # 5 -> 6: distilled, searchable agent experiences
+    _add_skills_tables,         # 6 -> 7: reviewed, versioned procedural memory
+    _add_skill_outcomes,        # 7 -> 8: measured feedback and consolidation
 ]
 SCHEMA_VERSION = len(MIGRATIONS)
 
@@ -269,7 +477,13 @@ async def update_conversation(conv_id: str, **fields: Any) -> None:
 
 async def delete_conversation(conv_id: str) -> None:
     db = await get_db()
+    # Outcome evidence follows the conversation's deletion boundary. Recalculate
+    # aggregates afterwards so retired/reliability counts never cite deleted data.
+    affected = await db.execute_fetchall(
+        "SELECT DISTINCT skill_id FROM skill_outcomes WHERE conversation_id = ?", (conv_id,))
     await db.execute("DELETE FROM conversations WHERE id = ?", (conv_id,))
+    for row in affected:
+        await _reconcile_skill_outcomes(db, row["skill_id"])
     await db.commit()
 
 
@@ -479,55 +693,167 @@ async def delete_mcp_server(server_id: str) -> None:
 
 # --- agent memories ---
 
-async def add_memory(content: str, cap: Optional[int] = None) -> dict:
-    """Insert a memory; exact-duplicate content returns the existing row.
+def _public_memory(mem: dict, include_embedding: bool = False) -> dict:
+    """Keep binary vectors out of REST responses and ordinary tool output."""
+    out = dict(mem)
+    if not include_embedding:
+        out.pop("embedding", None)
+    return out
 
-    The duplicate lookup runs BEFORE the cap check so re-saving a known fact
-    is a no-op even at capacity. Raises ValueError when the store is full."""
-    db = await get_db()
-    rows = await db.execute_fetchall("SELECT * FROM memories WHERE content = ?", (content,))
-    if rows:
-        return dict(rows[0])
-    if cap is not None and await count_memories() >= cap:
-        raise ValueError(f"memory is full ({cap} entries)")
-    # short id: the model has to type it back for memory_delete; retry the
-    # (vanishingly rare) id collision instead of surfacing an IntegrityError
+
+def _memory_row(content: str, *, kind: str, scope: str, source_type: str,
+                source_id: Optional[str], confidence: float, importance: float,
+                embedding: Optional[bytes], embedding_model: Optional[str],
+                supersedes_id: Optional[str] = None) -> dict:
+    timestamp = now()
+    return {
+        "id": new_id()[:8], "content": content, "kind": kind, "scope": scope,
+        "source_type": source_type, "source_id": source_id,
+        "confidence": confidence, "importance": importance, "status": "active",
+        "supersedes_id": supersedes_id, "superseded_by_id": None,
+        "last_used_at": None, "use_count": 0, "embedding": embedding,
+        "embedding_model": embedding_model if embedding is not None else None,
+        "created_at": timestamp, "updated_at": timestamp,
+    }
+
+
+async def _insert_memory(db: aiosqlite.Connection, mem: dict) -> None:
+    columns = ",".join(mem)
+    values = ",".join(f":{key}" for key in mem)
+    # Short ids are typed back by the model. Retry the vanishingly rare
+    # collision rather than surfacing an IntegrityError to the agent.
     for _ in range(5):
-        mem = {"id": new_id()[:8], "content": content, "created_at": now(), "updated_at": now()}
         try:
             await db.execute(
-                "INSERT INTO memories (id,content,created_at,updated_at)"
-                " VALUES (:id,:content,:created_at,:updated_at)", mem)
-            break
+                f"INSERT INTO memories ({columns}) VALUES ({values})", mem)  # noqa: S608
+            return
         except sqlite3.IntegrityError:
-            continue
-    else:
-        raise RuntimeError("could not allocate a unique memory id")
-    await db.commit()
-    return mem
+            mem["id"] = new_id()[:8]
+    raise RuntimeError("could not allocate a unique memory id")
 
 
-async def list_memories() -> list[dict]:
+async def add_memory(content: str, cap: Optional[int] = None, *, kind: str = "fact",
+                     scope: str = "global", source_type: str = "user",
+                     source_id: Optional[str] = None, confidence: float = 1.0,
+                     importance: float = 0.5, embedding: Optional[bytes] = None,
+                     embedding_model: Optional[str] = None) -> dict:
+    """Insert an active memory; an exact duplicate in the same scope is a no-op.
+
+    Duplicate lookup intentionally precedes the cap check, preserving the old
+    save behaviour while allowing substantially larger, relevance-searched stores.
+    """
     db = await get_db()
     rows = await db.execute_fetchall(
-        "SELECT * FROM memories ORDER BY created_at DESC, rowid DESC")
-    return [dict(r) for r in rows]
+        "SELECT * FROM memories WHERE content = ? AND scope = ? AND status = 'active'",
+        (content, scope))
+    if rows:
+        return _public_memory(dict(rows[0]))
+    if cap is not None and await count_memories() >= cap:
+        raise ValueError(f"memory is full ({cap} entries)")
+    mem = _memory_row(
+        content, kind=kind, scope=scope, source_type=source_type, source_id=source_id,
+        confidence=confidence, importance=importance, embedding=embedding,
+        embedding_model=embedding_model)
+    await _insert_memory(db, mem)
+    await db.commit()
+    return _public_memory(mem)
+
+
+async def replace_memory(mem_id: str, content: str, *, kind: str = "fact",
+                         scope: str = "global",
+                         source_type: str = "user", source_id: Optional[str] = None,
+                         confidence: float = 1.0, importance: float = 0.5,
+                         embedding: Optional[bytes] = None,
+                         embedding_model: Optional[str] = None) -> dict:
+    """Atomically supersede one memory with a corrected, traceable version."""
+    db = await get_db()
+    try:
+        rows = await db.execute_fetchall(
+            "SELECT * FROM memories WHERE id = ? AND status = 'active'", (mem_id,))
+        if not rows:
+            raise ValueError(f"no active memory with id [{mem_id}]")
+        # A correction adds a historical row but not another active fact, so
+        # the active-memory capacity does not prevent correcting a full store.
+        mem = _memory_row(
+            content, kind=kind, scope=scope, source_type=source_type, source_id=source_id,
+            confidence=confidence, importance=importance, embedding=embedding,
+            embedding_model=embedding_model, supersedes_id=mem_id)
+        await _insert_memory(db, mem)
+        await db.execute(
+            "UPDATE memories SET status = 'superseded', superseded_by_id = ?,"
+            " updated_at = ? WHERE id = ? AND status = 'active'",
+            (mem["id"], now(), mem_id))
+        await db.commit()
+        return _public_memory(mem)
+    except Exception:
+        await db.rollback()
+        raise
+
+
+async def list_memories(active_only: bool = False, scope: Optional[str] = None,
+                        include_embeddings: bool = False) -> list[dict]:
+    """List memories; a specific scope also includes global memories."""
+    db = await get_db()
+    where: list[str] = []
+    params: list[str] = []
+    if active_only:
+        where.append("status = 'active'")
+    if scope is not None:
+        where.append("(scope = 'global' OR scope = ?)")
+        params.append(scope)
+    sql = "SELECT * FROM memories"
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += (" ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END,"
+            " created_at DESC, rowid DESC")
+    rows = await db.execute_fetchall(sql, params)
+    return [_public_memory(dict(r), include_embeddings) for r in rows]
+
+
+async def get_memory(mem_id: str, include_embedding: bool = False) -> Optional[dict]:
+    db = await get_db()
+    rows = await db.execute_fetchall("SELECT * FROM memories WHERE id = ?", (mem_id,))
+    return _public_memory(dict(rows[0]), include_embedding) if rows else None
 
 
 async def count_memories() -> int:
     db = await get_db()
-    rows = await db.execute_fetchall("SELECT COUNT(*) AS n FROM memories")
+    rows = await db.execute_fetchall(
+        "SELECT COUNT(*) AS n FROM memories WHERE status = 'active'")
     return rows[0]["n"]
 
 
 async def search_memories(query: str) -> list[dict]:
+    """Backward-compatible literal substring search over active memories."""
     db = await get_db()
     escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     rows = await db.execute_fetchall(
-        "SELECT * FROM memories WHERE content LIKE ? ESCAPE '\\'"
+        "SELECT * FROM memories WHERE status = 'active' AND content LIKE ? ESCAPE '\\'"
         " ORDER BY created_at DESC, rowid DESC",
         (f"%{escaped}%",))
-    return [dict(r) for r in rows]
+    return [_public_memory(dict(r)) for r in rows]
+
+
+async def set_memory_embeddings(rows: list[tuple[str, bytes, str]]) -> None:
+    if not rows:
+        return
+    db = await get_db()
+    await db.executemany(
+        "UPDATE memories SET embedding = ?, embedding_model = ? WHERE id = ?",
+        [(embedding, model, mem_id) for mem_id, embedding, model in rows])
+    await db.commit()
+
+
+async def touch_memories(mem_ids: list[str]) -> None:
+    """Record useful recalls without changing the memory's durable content."""
+    if not mem_ids:
+        return
+    db = await get_db()
+    timestamp = now()
+    await db.executemany(
+        "UPDATE memories SET last_used_at = ?, use_count = use_count + 1 WHERE id = ?",
+        [(timestamp, mem_id) for mem_id in mem_ids])
+    await db.commit()
 
 
 async def delete_memory(mem_id: str) -> bool:
@@ -540,6 +866,388 @@ async def delete_memory(mem_id: str) -> bool:
 async def clear_memories() -> int:
     db = await get_db()
     cursor = await db.execute("DELETE FROM memories")
+    await db.commit()
+    return cursor.rowcount
+
+
+# --- episodic memory ---
+
+_EPISODE_FIELDS = (
+    "run_id", "conversation_id", "goal", "summary", "outcome", "worked", "failed",
+    "lesson", "actions", "scope", "model", "steps", "tool_count", "duration_ms",
+    "embedding", "embedding_model", "last_used_at", "use_count", "created_at",
+)
+
+
+def _public_episode(episode: dict, include_embedding: bool = False) -> dict:
+    out = dict(episode)
+    if not include_embedding:
+        out.pop("embedding", None)
+    actions = out.get("actions") or []
+    if isinstance(actions, str):
+        try:
+            actions = json.loads(actions)
+        except json.JSONDecodeError:
+            actions = []
+    out["actions"] = actions if isinstance(actions, list) else []
+    return out
+
+
+async def add_episode(fields: dict, cap: Optional[int] = None) -> dict:
+    """Persist one distilled run; run_id makes retries idempotent."""
+    db = await get_db()
+    rows = await db.execute_fetchall(
+        "SELECT * FROM episodes WHERE run_id = ?", (fields["run_id"],))
+    if rows:
+        return _public_episode(dict(rows[0]))
+    if cap is not None and await count_episodes() >= cap:
+        raise ValueError(f"episode store is full ({cap} entries)")
+    episode = {key: fields.get(key) for key in _EPISODE_FIELDS}
+    episode.update({
+        "id": new_id()[:8], "summary": fields.get("summary", ""),
+        "worked": fields.get("worked", ""), "failed": fields.get("failed", ""),
+        "lesson": fields.get("lesson", ""), "scope": fields.get("scope", "global"),
+        "model": fields.get("model", ""), "steps": fields.get("steps", 0),
+        "tool_count": fields.get("tool_count", 0),
+        "duration_ms": fields.get("duration_ms", 0),
+        "last_used_at": None, "use_count": 0, "created_at": now(),
+    })
+    if not isinstance(episode["actions"], str):
+        episode["actions"] = json.dumps(episode["actions"] or [], ensure_ascii=False)
+    columns = ",".join(("id", *_EPISODE_FIELDS))
+    values = ",".join(f":{key}" for key in ("id", *_EPISODE_FIELDS))
+    for _ in range(5):
+        try:
+            await db.execute(
+                f"INSERT INTO episodes ({columns}) VALUES ({values})", episode)  # noqa: S608
+            await db.commit()
+            return _public_episode(episode)
+        except sqlite3.IntegrityError:
+            episode["id"] = new_id()[:8]
+    raise RuntimeError("could not allocate a unique episode id")
+
+
+async def list_episodes(include_embeddings: bool = False,
+                        limit: Optional[int] = None) -> list[dict]:
+    db = await get_db()
+    sql = "SELECT * FROM episodes ORDER BY created_at DESC, rowid DESC"
+    params: list[int] = []
+    if limit is not None:
+        sql += " LIMIT ?"
+        params.append(max(1, min(int(limit), 1000)))
+    rows = await db.execute_fetchall(sql, params)
+    return [_public_episode(dict(r), include_embeddings) for r in rows]
+
+
+async def get_episode(episode_id: str, include_embedding: bool = False) -> Optional[dict]:
+    db = await get_db()
+    rows = await db.execute_fetchall("SELECT * FROM episodes WHERE id = ?", (episode_id,))
+    return _public_episode(dict(rows[0]), include_embedding) if rows else None
+
+
+async def count_episodes() -> int:
+    db = await get_db()
+    rows = await db.execute_fetchall("SELECT COUNT(*) AS n FROM episodes")
+    return rows[0]["n"]
+
+
+async def set_episode_embeddings(rows: list[tuple[str, bytes, str]]) -> None:
+    if not rows:
+        return
+    db = await get_db()
+    await db.executemany(
+        "UPDATE episodes SET embedding = ?, embedding_model = ? WHERE id = ?",
+        [(embedding, model, episode_id) for episode_id, embedding, model in rows])
+    await db.commit()
+
+
+async def touch_episodes(episode_ids: list[str]) -> None:
+    if not episode_ids:
+        return
+    db = await get_db()
+    timestamp = now()
+    await db.executemany(
+        "UPDATE episodes SET last_used_at = ?, use_count = use_count + 1 WHERE id = ?",
+        [(timestamp, episode_id) for episode_id in episode_ids])
+    await db.commit()
+
+
+async def delete_episode(episode_id: str) -> bool:
+    db = await get_db()
+    cursor = await db.execute("DELETE FROM episodes WHERE id = ?", (episode_id,))
+    await db.commit()
+    return cursor.rowcount > 0
+
+
+async def clear_episodes() -> int:
+    db = await get_db()
+    cursor = await db.execute("DELETE FROM episodes")
+    await db.commit()
+    return cursor.rowcount
+
+
+# --- procedural memory (versioned skills) ---
+
+_SKILL_SELECT = """
+    SELECT s.*, v.id AS version_id, v.trigger_text, v.procedure, v.verification,
+           v.source_episode_ids, v.signature, v.embedding, v.embedding_model
+    FROM skills s
+    JOIN skill_versions v ON v.skill_id = s.id AND v.version = s.current_version
+"""
+
+
+def _json_list(value: Any) -> list:
+    if isinstance(value, list):
+        return value
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+            return parsed if isinstance(parsed, list) else []
+        except json.JSONDecodeError:
+            return []
+    return []
+
+
+def _public_skill(skill: dict, include_embedding: bool = False) -> dict:
+    out = dict(skill)
+    if not include_embedding:
+        out.pop("embedding", None)
+    for key in ("procedure", "verification", "source_episode_ids"):
+        out[key] = _json_list(out.get(key))
+    return out
+
+
+async def create_skill(fields: dict) -> dict:
+    db = await get_db()
+    timestamp = now()
+    skill = {
+        "id": new_id()[:8], "slug": fields["slug"], "name": fields["name"],
+        "scope": fields.get("scope", "global"), "status": "candidate",
+        "current_version": 1, "use_count": 0, "last_used_at": None,
+        "last_tested_at": None, "last_test_status": None, "last_test_report": None,
+        "created_at": timestamp, "updated_at": timestamp,
+    }
+    version = {
+        "id": new_id(), "skill_id": skill["id"], "version": 1,
+        "trigger_text": fields["trigger_text"], "procedure": json.dumps(fields["procedure"]),
+        "verification": json.dumps(fields["verification"]),
+        "source_episode_ids": json.dumps(fields.get("source_episode_ids", [])),
+        "signature": fields["signature"], "embedding": None, "embedding_model": None,
+        "created_at": timestamp,
+    }
+    try:
+        await db.execute(
+            "INSERT INTO skills (id,slug,name,scope,status,current_version,use_count,"
+            "last_used_at,last_tested_at,last_test_status,last_test_report,created_at,updated_at)"
+            " VALUES (:id,:slug,:name,:scope,:status,:current_version,:use_count,"
+            ":last_used_at,:last_tested_at,:last_test_status,:last_test_report,:created_at,:updated_at)",
+            skill)
+        await db.execute(
+            "INSERT INTO skill_versions (id,skill_id,version,trigger_text,procedure,"
+            "verification,source_episode_ids,signature,embedding,embedding_model,created_at)"
+            " VALUES (:id,:skill_id,:version,:trigger_text,:procedure,:verification,"
+            ":source_episode_ids,:signature,:embedding,:embedding_model,:created_at)", version)
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        raise
+    return await get_skill(skill["id"])
+
+
+async def find_skill_by_slug(slug: str) -> Optional[dict]:
+    db = await get_db()
+    rows = await db.execute_fetchall(_SKILL_SELECT + " WHERE s.slug = ?", (slug,))
+    return _public_skill(dict(rows[0])) if rows else None
+
+
+async def get_skill(skill_id: str, include_embedding: bool = False) -> Optional[dict]:
+    db = await get_db()
+    rows = await db.execute_fetchall(_SKILL_SELECT + " WHERE s.id = ?", (skill_id,))
+    return _public_skill(dict(rows[0]), include_embedding) if rows else None
+
+
+async def list_skills(status: Optional[str] = None,
+                      include_embeddings: bool = False) -> list[dict]:
+    db = await get_db()
+    sql = _SKILL_SELECT
+    params: list[str] = []
+    if status:
+        sql += " WHERE s.status = ?"
+        params.append(status)
+    sql += " ORDER BY s.updated_at DESC, s.name"
+    rows = await db.execute_fetchall(sql, params)
+    return [_public_skill(dict(r), include_embeddings) for r in rows]
+
+
+async def list_skill_versions(skill_id: str) -> list[dict]:
+    db = await get_db()
+    rows = await db.execute_fetchall(
+        "SELECT * FROM skill_versions WHERE skill_id = ? ORDER BY version DESC", (skill_id,))
+    return [_public_skill(dict(r)) for r in rows]
+
+
+async def get_skill_version(skill_id: str, version: int) -> Optional[dict]:
+    db = await get_db()
+    rows = await db.execute_fetchall(
+        "SELECT * FROM skill_versions WHERE skill_id = ? AND version = ?",
+        (skill_id, version))
+    return _public_skill(dict(rows[0])) if rows else None
+
+
+async def update_skill_state(skill_id: str, **fields: Any) -> None:
+    allowed = {
+        "status", "last_tested_at", "last_test_status", "last_test_report",
+        "use_count", "last_used_at", "current_version", "success_count",
+        "failure_count", "consecutive_failures", "last_outcome", "last_outcome_at",
+    }
+    fields = {key: value for key, value in fields.items() if key in allowed}
+    if not fields:
+        return
+    fields["updated_at"] = now()
+    db = await get_db()
+    assignments = ", ".join(f"{key} = :{key}" for key in fields)
+    await db.execute(
+        f"UPDATE skills SET {assignments} WHERE id = :_id",  # noqa: S608
+        {**fields, "_id": skill_id})
+    await db.commit()
+
+
+async def add_skill_version(skill_id: str, fields: dict) -> dict:
+    """Append an immutable version and make it an untested candidate."""
+    db = await get_db()
+    try:
+        rows = await db.execute_fetchall("SELECT * FROM skills WHERE id = ?", (skill_id,))
+        if not rows:
+            raise ValueError("skill not found")
+        current = rows[0]["current_version"]
+        version = {
+            "id": new_id(), "skill_id": skill_id, "version": current + 1,
+            "trigger_text": fields["trigger_text"], "procedure": json.dumps(fields["procedure"]),
+            "verification": json.dumps(fields["verification"]),
+            "source_episode_ids": json.dumps(fields.get("source_episode_ids", [])),
+            "signature": fields["signature"], "embedding": None, "embedding_model": None,
+            "created_at": now(),
+        }
+        await db.execute(
+            "INSERT INTO skill_versions (id,skill_id,version,trigger_text,procedure,"
+            "verification,source_episode_ids,signature,embedding,embedding_model,created_at)"
+            " VALUES (:id,:skill_id,:version,:trigger_text,:procedure,:verification,"
+            ":source_episode_ids,:signature,:embedding,:embedding_model,:created_at)", version)
+        await db.execute(
+            "UPDATE skills SET current_version = ?, status = 'candidate',"
+            " last_tested_at = NULL, last_test_status = NULL, last_test_report = NULL,"
+            " consecutive_failures = 0, last_outcome = NULL, last_outcome_at = NULL,"
+            " updated_at = ? WHERE id = ?",
+            (current + 1, now(), skill_id))
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        raise
+    result = await get_skill(skill_id)
+    if result is None:
+        raise ValueError("skill not found")
+    return result
+
+
+async def set_skill_embeddings(rows: list[tuple[str, bytes, str]]) -> None:
+    if not rows:
+        return
+    db = await get_db()
+    await db.executemany(
+        "UPDATE skill_versions SET embedding = ?, embedding_model = ? WHERE id = ?",
+        [(embedding, model, version_id) for version_id, embedding, model in rows])
+    await db.commit()
+
+
+async def touch_skill(skill_id: str) -> None:
+    db = await get_db()
+    await db.execute(
+        "UPDATE skills SET use_count = use_count + 1, last_used_at = ?, updated_at = ?"
+        " WHERE id = ?", (now(), now(), skill_id))
+    await db.commit()
+
+
+async def _reconcile_skill_outcomes(conn: aiosqlite.Connection, skill_id: str) -> None:
+    """Rebuild lifetime totals; only current-version outcomes affect retirement."""
+    rows = await conn.execute_fetchall(
+        "SELECT outcome, version, created_at FROM skill_outcomes WHERE skill_id = ?"
+        " ORDER BY created_at DESC, rowid DESC", (skill_id,))
+    skill_rows = await conn.execute_fetchall(
+        "SELECT current_version FROM skills WHERE id = ?", (skill_id,))
+    if not skill_rows:
+        return
+    current_version = skill_rows[0]["current_version"]
+    current = [row for row in rows if row["version"] == current_version]
+    success_count = sum(row["outcome"] == "success" for row in rows)
+    failure_count = sum(row["outcome"] == "failure" for row in rows)
+    consecutive = 0
+    for row in current:
+        if row["outcome"] != "failure":
+            break
+        consecutive += 1
+    latest = current[0] if current else None
+    # Consolidation never activates anything. Only an active skill can retire;
+    # candidates, disabled skills, and already-retired skills keep their status.
+    status_sql = (
+        ", status = CASE WHEN status = 'active' THEN 'retired' ELSE status END"
+        if consecutive >= 2 else "")
+    await conn.execute(
+        "UPDATE skills SET success_count = ?, failure_count = ?,"
+        " consecutive_failures = ?, last_outcome = ?, last_outcome_at = ?,"
+        f" updated_at = ?{status_sql} WHERE id = ?",  # noqa: S608
+        (success_count, failure_count, consecutive,
+         latest["outcome"] if latest else None, latest["created_at"] if latest else None,
+         now(), skill_id))
+
+
+async def record_skill_outcome(fields: dict) -> dict:
+    db = await get_db()
+    outcome = {
+        "id": new_id(), "skill_id": fields["skill_id"], "version": fields["version"],
+        "outcome": fields["outcome"], "note": fields.get("note", ""),
+        "conversation_id": fields.get("conversation_id"), "run_id": fields.get("run_id"),
+        "created_at": now(),
+    }
+    try:
+        await db.execute(
+            "INSERT INTO skill_outcomes (id,skill_id,version,outcome,note,conversation_id,"
+            "run_id,created_at) VALUES (:id,:skill_id,:version,:outcome,:note,"
+            ":conversation_id,:run_id,:created_at)", outcome)
+        await _reconcile_skill_outcomes(db, fields["skill_id"])
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        raise
+    result = await get_skill(fields["skill_id"])
+    if result is None:
+        raise ValueError("skill not found")
+    return result
+
+
+async def reconcile_skill_outcomes(skill_id: str) -> None:
+    db = await get_db()
+    await _reconcile_skill_outcomes(db, skill_id)
+    await db.commit()
+
+
+async def list_skill_outcomes(skill_id: str) -> list[dict]:
+    db = await get_db()
+    rows = await db.execute_fetchall(
+        "SELECT * FROM skill_outcomes WHERE skill_id = ? ORDER BY created_at DESC, rowid DESC",
+        (skill_id,))
+    return [dict(row) for row in rows]
+
+
+async def delete_skill(skill_id: str) -> bool:
+    db = await get_db()
+    cursor = await db.execute("DELETE FROM skills WHERE id = ?", (skill_id,))
+    await db.commit()
+    return cursor.rowcount > 0
+
+
+async def clear_skills() -> int:
+    db = await get_db()
+    cursor = await db.execute("DELETE FROM skills")
     await db.commit()
     return cursor.rowcount
 

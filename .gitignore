@@ -9,3 +9,19 @@ dist/
 *.spec
 SyrudasAI.exe
 release/
+
+# Local run artifacts: prompts/streams, sandboxes, rehearsals, and backups.
+# These are machine-specific evidence, not source.
+.swarm-sandbox/
+demons*-req.json
+demons*.ndjson
+ue-racing-*.json
+ue-racing-*.ndjson
+daily_reversion.db
+*.bak-*
+diagnostics/
+patches/
+*_rehearsal/
+gen_patches.py
+preserve_run.py
+verify_mirror.py

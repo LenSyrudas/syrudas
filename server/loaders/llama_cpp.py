@@ -18,7 +18,9 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Optional
 
-from ..model_loader import _loader_dir, _loader_port, ensure_model_loader
+from ..model_loader import (
+    _loader_config_path, _loader_dir, _loader_port, ensure_model_loader,
+)
 from .base import LoaderDriver
 
 log = logging.getLogger(__name__)
@@ -52,7 +54,7 @@ class LlamaCppDriver(LoaderDriver):
     # --- internals --------------------------------------------------------
 
     def _config_path(self) -> Path:
-        return _loader_dir() / "models.json"
+        return _loader_config_path(_loader_dir())
 
     def _proxy(self, method: str, path: str, body: Optional[dict] = None,
                timeout: float = 15.0) -> Any:
@@ -101,10 +103,19 @@ class LlamaCppDriver(LoaderDriver):
             return 200, {"state": "starting" if spawned else "unavailable",
                          "backends": []}
         try:
-            _, health = self._proxy("GET", "/health")
             _, status = self._proxy("GET", "/admin/status")
-            return 200, {"state": health.get("status", "ok"),
-                         "backends": status.get("backends", [])}
+            backends = status.get("backends", [])
+            standby = [b.get("id") for b in backends
+                       if b.get("manual_stop") and not b.get("running")]
+            # Lazy backends are standby by design, but one that actually
+            # failed to boot (last_error set) is not healthy. Hot backends
+            # that are down are failures unless the user stopped them.
+            failed = [b.get("id") for b in backends
+                      if not b.get("running") and not b.get("manual_stop")
+                      and (not b.get("lazy") or b.get("last_error"))]
+            state = "degraded" if failed else "ok"
+            return 200, {"state": state, "backends": backends,
+                         "managed_standby": standby, "failed": failed}
         except Exception as exc:
             return 502, {"state": "error", "error": str(exc)}
 
@@ -145,7 +156,20 @@ class LlamaCppDriver(LoaderDriver):
             return 502, {"detail": str(exc)}
 
     def get_config(self) -> tuple[int, dict]:
-        """models.json straight from disk - editable even with the loader down."""
+        """The models.json the loader is actually running.
+
+        Saving already follows the loader through /admin/config, so reading
+        the default file here would show a config the running loader never
+        loaded — and the dashboard would then save those stale contents back
+        over the live one. Disk stays the source when the loader is down,
+        which keeps the file editable offline.
+        """
+        if self._loader_up():
+            try:
+                _, data = self._proxy("GET", "/admin/config", timeout=15)
+                return 200, data
+            except Exception as exc:  # noqa: BLE001 - fall back to disk
+                log.warning("loader /admin/config failed: %s", exc)
         try:
             return 200, json.loads(
                 self._config_path().read_text(encoding="utf-8"))

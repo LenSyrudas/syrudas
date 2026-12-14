@@ -3,7 +3,7 @@ import os
 import sys
 from pathlib import Path
 
-APP_VERSION = "1.7.0"
+APP_VERSION = "1.7.1"
 
 FROZEN = bool(getattr(sys, "frozen", False))
 
@@ -33,6 +33,15 @@ PORT = 8040
 # otherwise have nothing left to stop it. The identical-call throttle in
 # agent.py is the other backstop.
 MAX_AGENT_STEPS = 1000
+
+# Every N recorded episodes, promote repeated success/failure patterns into
+# durable lesson memories. 0 disables the automatic pass; the Settings button
+# and POST /api/memories/consolidate remain available.
+try:
+    MEMORY_AUTO_CONSOLIDATE_EVERY = max(0, int(os.environ.get(
+        "SYRUDAS_AUTO_CONSOLIDATE_EVERY", "10")))
+except ValueError:
+    MEMORY_AUTO_CONSOLIDATE_EVERY = 10
 
 # Fallback char budget for history, used only when the backend will not say how
 # much context the chosen model has. Deliberately conservative: overshooting

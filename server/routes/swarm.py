@@ -34,6 +34,51 @@ SWARM_AGENTS = ("planner", "coder", "reviewer", "tester", "polisher",
                 "compiler", "explorer", "debugger", "archivist",
                 "asset", "docs", "release")
 
+QWEN_MAIN = "qwen/qwen3.8-27b"
+DEVSTRAL = "mistralai/devstral-small-2-2512"
+QWEN_HEAVY = "qwen3-coder-next"
+GPT_REASONING = "gpt-oss-20b"
+
+# Named starting points for the per-role controls below. They live in Syrudas
+# rather than the external swarm so its config.json remains the fallback for
+# CLI runs and custom individual picks can still override any preset.
+SWARM_PROFILES = [
+    {
+        "id": "everyday",
+        "name": "Everyday",
+        "description": "Reliable single-model swarm: Qwen 3.8 27B runs every role at full GPU speed.",
+        "agent_models": {agent: QWEN_MAIN for agent in SWARM_AGENTS},
+        "coder_models": [QWEN_MAIN],
+    },
+    {
+        "id": "heavy-coding",
+        "name": "Heavy Coding",
+        "description": "Quality-first Qwen3-Coder-Next swarm. Loads on demand; stop other large models if memory is tight.",
+        "agent_models": {agent: QWEN_HEAVY for agent in SWARM_AGENTS},
+        "coder_models": [QWEN_HEAVY],
+    },
+    {
+        "id": "reasoning",
+        "name": "Reasoning",
+        "description": "Qwen codes and debugs; GPT-OSS 20B plans, reviews, tests, explores, and documents.",
+        "agent_models": {
+            "planner": GPT_REASONING,
+            "coder": QWEN_MAIN,
+            "reviewer": GPT_REASONING,
+            "tester": GPT_REASONING,
+            "polisher": QWEN_MAIN,
+            "compiler": GPT_REASONING,
+            "explorer": GPT_REASONING,
+            "debugger": QWEN_MAIN,
+            "archivist": GPT_REASONING,
+            "asset": QWEN_MAIN,
+            "docs": GPT_REASONING,
+            "release": GPT_REASONING,
+        },
+        "coder_models": [QWEN_MAIN],
+    },
+]
+
 
 class SwarmChatRequest(BaseModel):
     message: str
@@ -82,6 +127,22 @@ def _swarm_config(path: str) -> dict:
         return {}
 
 
+def _swarm_env() -> dict:
+    """Environment for the swarm subprocess.
+
+    The swarm's tester stage runs pytest with whatever interpreter the CLI
+    was launched under; globally installed pytest plugins (e.g. langsmith's)
+    can crash pytest startup on newer interpreters, so plugin autoload is
+    disabled for the whole process tree. Everything else is inherited
+    unchanged, and an explicit SYRUDAS_SWARM_PYTEST_PLUGINS=keep opt-out
+    restores the default behavior.
+    """
+    env = dict(os.environ)
+    if os.environ.get("SYRUDAS_SWARM_PYTEST_PLUGINS") != "keep":
+        env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
+    return env
+
+
 def _write_run_config(path: str, agent_models: Dict[str, str],
                       coder_models: Optional[List[str]] = None) -> str:
     """Layer the per-agent model picks over the swarm's config.json and
@@ -111,10 +172,36 @@ async def swarm_status():
     return {"available": _swarm_available(path), "path": path}
 
 
+def _fetch_model_ids(base_url: str) -> List[str]:
+    """Return chat-model IDs from one OpenAI-compatible endpoint.
+
+    The backup LM Studio inventory also contains embedding models; those are
+    useful for Knowledge but cannot drive a swarm agent, so exclude them here.
+    """
+    req = urllib.request.Request(base_url.rstrip("/") + "/models")
+    with urllib.request.urlopen(req, timeout=4) as resp:
+        payload = json.loads(resp.read().decode("utf-8"))
+    models = []
+    for item in payload.get("data", []):
+        model_id = item.get("id")
+        if (model_id and not model_id.startswith("text-embedding-")
+                and "nomic-embed" not in model_id):
+            models.append(model_id)
+    return models
+
+
 @router.get("/models")
-async def swarm_models():
-    """Models the swarm's LLM endpoint currently serves, plus the swarm
-    config's own routing so the UI can preselect the effective defaults."""
+def swarm_models():
+    """Models the swarm can actually run, plus reusable routing presets.
+
+    The swarm CLI talks to a single OpenAI-compatible base_url, so only that
+    endpoint's inventory is offered. Merging the LM Studio backup's models
+    would list picks that every agent call 404s on: the loader answers unknown
+    model ids with 404, it does not proxy to another server.
+
+    Sync on purpose: urllib blocks, and FastAPI runs sync handlers in the
+    threadpool instead of stalling the event loop for up to two timeouts.
+    """
     path = _swarm_path()
     if not _swarm_available(path):
         raise HTTPException(400, "Swarm CLI not found")
@@ -123,11 +210,7 @@ async def swarm_models():
     models: list = []
     if base_url:
         try:
-            req = urllib.request.Request(base_url + "/models")
-            with urllib.request.urlopen(req, timeout=4) as resp:
-                payload = json.loads(resp.read().decode("utf-8"))
-            models = [m.get("id") for m in payload.get("data", [])
-                      if m.get("id")]
+            models = _fetch_model_ids(base_url)
         except Exception:
             models = []
     defaults = dict(cfg.get("agent_models") or {})
@@ -135,7 +218,8 @@ async def swarm_models():
         defaults.setdefault("default", cfg["model"])
     return {"models": models, "agents": list(SWARM_AGENTS),
             "defaults": defaults,
-            "coder_models": cfg.get("coder_models") or []}
+            "coder_models": cfg.get("coder_models") or [],
+            "profiles": SWARM_PROFILES}
 
 
 class _ActiveRun:
@@ -236,6 +320,7 @@ async def swarm_chat(req: SwarmChatRequest):
         proc = await asyncio.create_subprocess_exec(
             *cmd,
             cwd=path,
+            env=_swarm_env(),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )

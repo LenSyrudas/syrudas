@@ -16,6 +16,7 @@ def loader_dir(tmp_path, monkeypatch):
     (d / "models.json").write_text(json.dumps({"router_port": 1299}))
     monkeypatch.setenv("SYRUDAS_MODEL_LOADER", str(d))
     monkeypatch.delenv("SYRUDAS_MODEL_LOADER_DISABLE", raising=False)
+    monkeypatch.delenv("SYRUDAS_MODEL_LOADER_CONFIG", raising=False)
     return d
 
 
@@ -67,3 +68,53 @@ def test_spawn_failure_never_raises(loader_dir, monkeypatch):
 
 def test_port_comes_from_models_json(loader_dir):
     assert model_loader._loader_port(loader_dir) == 1299
+
+
+def test_explicit_config_controls_port_and_spawn(loader_dir, tmp_path,
+                                                  monkeypatch):
+    config = tmp_path / "lifecycle-models.json"
+    config.write_text(json.dumps({"router_port": 1301}), encoding="utf-8")
+    monkeypatch.setenv("SYRUDAS_MODEL_LOADER_CONFIG", str(config))
+    monkeypatch.setattr(model_loader, "_health_ok", lambda port: False)
+    calls = []
+
+    def fake_spawn(cmd, **kwargs):
+        calls.append((cmd, kwargs))
+        return FakeProc()
+
+    assert model_loader._loader_port(loader_dir) == 1301
+    assert model_loader.ensure_model_loader(spawn=fake_spawn) is True
+    cmd, _ = calls[0]
+    assert cmd[-3:] == ["loader.py", "--config", str(config)]
+
+
+def test_default_loader_keeps_its_own_config(loader_dir):
+    """The loader directory's models.json is canonical, not diagnostics/."""
+    assert (model_loader._loader_config_path(loader_dir)
+            == loader_dir / "models.json")
+
+
+def test_default_loader_falls_back_to_workspace_config(tmp_path, monkeypatch):
+    """A default install with no loader config can still boot from the repo."""
+    default_dir = tmp_path / "loader"
+    default_dir.mkdir()
+    workspace = tmp_path / "workspace-models.json"
+    workspace.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(model_loader, "DEFAULT_LOADER_PATH", str(default_dir))
+    monkeypatch.setattr(model_loader, "_workspace_config_path",
+                        lambda: workspace)
+    monkeypatch.delenv("SYRUDAS_MODEL_LOADER_CONFIG", raising=False)
+    assert (model_loader._loader_config_path(Path(default_dir))
+            == workspace)
+
+
+def test_custom_loader_dir_never_inherits_workspace_config(
+        tmp_path, monkeypatch):
+    custom = tmp_path / "custom-loader"
+    custom.mkdir()
+    workspace = tmp_path / "workspace-models.json"
+    workspace.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(model_loader, "_workspace_config_path",
+                        lambda: workspace)
+    monkeypatch.delenv("SYRUDAS_MODEL_LOADER_CONFIG", raising=False)
+    assert model_loader._loader_config_path(custom) == custom / "models.json"

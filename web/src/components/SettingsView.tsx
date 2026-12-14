@@ -1,36 +1,58 @@
 import { useEffect, useRef, useState } from 'react'
 import {
+  activateSkill,
   addMemory,
   checkProvider,
+  clearEpisodes,
   clearKnowledge,
   clearMemories,
+  clearSkills,
+  consolidateMemories,
+  consolidateSkills,
   createMcpServer,
   createProvider,
+  deleteEpisode,
   deleteKnowledgeSource,
   deleteMcpServer,
   deleteMemory,
   deleteProvider,
+  deleteSkill,
+  disableSkill,
+  exportMemories,
   getAgentFolders,
   getAutoTools,
   getKnowledge,
+  importMemories,
   indexKnowledgePath,
+  listEpisodes,
   listMcpServers,
   listMemories,
   listProviderTypes,
   listProviders,
+  listSkills,
+  listSkillOutcomes,
+  listSkillVersions,
+  rollbackSkill,
   searchKnowledge,
   setAgentFolders,
   setAutoTools,
   setKnowledgeEmbedding,
   setMcpServerEnabled,
+  testSkill,
+  updateMemory,
   updateProvider,
 } from '../api'
 import type {
   AgentFolders,
   AutoTools,
+  EpisodeEntry,
   KnowledgeIndexResult,
   KnowledgeInfo,
   MemoryEntry,
+  SkillEntry,
+  SkillOutcome,
+  SkillTestReport,
+  SkillVersion,
 } from '../api'
 import type { McpServer, ProviderInstance, ProviderType } from '../types'
 import {
@@ -61,6 +83,8 @@ export default function SettingsView({ onProvidersChanged }: { onProvidersChange
       <AgentAutoApproveSection />
       <KnowledgeSection />
       <MemorySection />
+      <EpisodeSection />
+      <SkillSection />
       <footer className="settings-footer">
         👁 Syrudas AI{version ? ` v${version}` : ''} · local-first, no telemetry
       </footer>
@@ -666,8 +690,10 @@ function KnowledgeSection() {
 function MemorySection() {
   const [memories, setMemories] = useState<MemoryEntry[]>([])
   const [newMemory, setNewMemory] = useState('')
+  const [status, setStatus] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const fileRef = useRef<HTMLInputElement>(null)
 
   const refresh = () => listMemories().then(setMemories).catch(console.error)
   useEffect(() => {
@@ -694,10 +720,88 @@ function MemorySection() {
     if (await run(() => addMemory(newMemory.trim()))) setNewMemory('')
   }
 
+  async function correct(memory: MemoryEntry) {
+    const corrected = window.prompt('Correct this memory. The previous version will remain as history.', memory.content)
+    if (corrected !== null && corrected.trim()) await run(() => updateMemory(memory.id, corrected.trim()))
+  }
+
+  async function consolidate() {
+    setBusy(true)
+    try {
+      const result = await consolidateMemories()
+      setStatus(
+        `Consolidated ${result.created} new ${result.created === 1 ? 'lesson' : 'lessons'} ` +
+        (result.created ? `(${result.created_success} success, ${result.created_failure} failure) ` : '') +
+        `from ${result.episodes} ${result.episodes === 1 ? 'episode' : 'episodes'}` +
+        (result.existing ? `; ${result.existing} already known` : '') +
+        (result.skipped ? `; ${result.skipped} group${result.skipped === 1 ? '' : 's'} skipped` : '') +
+        '.',
+      )
+      setError('')
+      await refresh()
+    } catch (e) {
+      setError(String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function download() {
+    setBusy(true)
+    try {
+      const data = await exportMemories()
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `syrudas-memories-${new Date().toISOString().slice(0, 10)}.json`
+      link.click()
+      URL.revokeObjectURL(url)
+      setStatus(`Exported ${data.memories.length} memories.`)
+      setError('')
+    } catch (e) {
+      setError(String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function upload(file: File) {
+    setBusy(true)
+    try {
+      const parsed: unknown = JSON.parse(await file.text())
+      const memories = Array.isArray(parsed)
+        ? parsed
+        : (parsed as { memories?: unknown }).memories
+      if (!Array.isArray(memories)) throw new Error('Not a Syrudas memory export')
+      const result = await importMemories(memories)
+      setStatus(
+        `Imported ${result.imported}; skipped ${result.skipped}` +
+        (result.invalid.length ? `; ${result.invalid.length} invalid` : '') + '.',
+      )
+      setError('')
+      await refresh()
+    } catch (e) {
+      setError(String(e))
+    } finally {
+      setBusy(false)
+      if (fileRef.current) fileRef.current.value = ''
+    }
+  }
+
   return (
     <section className="settings-section">
       <div className="section-head">
         <h2>Agent memory</h2>
+        <button className="btn" disabled={busy} onClick={consolidate}>
+          Consolidate experience
+        </button>
+        <button className="btn" disabled={busy} onClick={download}>
+          Export
+        </button>
+        <button className="btn" disabled={busy} onClick={() => fileRef.current?.click()}>
+          Import
+        </button>
         {memories.length > 0 && (
           <button
             className="btn btn-danger"
@@ -710,18 +814,28 @@ function MemorySection() {
         )}
       </div>
       <p className="hint">
-        Durable facts the agent saved with <code>memory_save</code> (or that you add here). They
-        are shown to the agent at the start of every agent-mode conversation; normal chat never
-        sees them. Stored locally in the database.
+        Durable facts the agent saved with <code>memory_save</code> (or that you add here).
+        Relevant active memories are recalled by meaning and keywords; normal chat never sees
+        them. Corrections preserve a superseded history. Repeated success or failure
+        patterns can be consolidated into durable lessons; Export/Import moves the
+        store as JSON. Stored locally in the database.
       </p>
+      {status && <div className="muted">{status}</div>}
       {memories.map((m) => (
         <div key={m.id} className="card row">
           <div className="grow">
             {m.content}
             <div className="muted">
-              [{m.id}] · {new Date(m.created_at).toLocaleDateString()}
+              [{m.id}] · {m.kind} · {m.scope} · {m.status}
+              {m.use_count > 0 ? ` · recalled ${m.use_count}×` : ''}
+              {' · '}{new Date(m.created_at).toLocaleDateString()}
             </div>
           </div>
+          {m.status === 'active' && (
+            <button className="btn" disabled={busy} onClick={() => correct(m)}>
+              Correct
+            </button>
+          )}
           <button
             className="btn btn-danger"
             disabled={busy}
@@ -756,6 +870,325 @@ function MemorySection() {
           Remember
         </button>
       </div>
+      <input
+        ref={fileRef}
+        type="file"
+        accept="application/json,.json"
+        hidden
+        onChange={(e) => {
+          const file = e.target.files?.[0]
+          if (file) upload(file)
+        }}
+      />
+      {error && <div className="form-error">⚠ {error}</div>}
+    </section>
+  )
+}
+
+function EpisodeSection() {
+  const [episodes, setEpisodes] = useState<EpisodeEntry[]>([])
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  const refresh = () => listEpisodes().then(setEpisodes).catch(console.error)
+  useEffect(() => {
+    refresh()
+  }, [])
+
+  async function run(action: () => Promise<unknown>) {
+    setBusy(true)
+    try {
+      await action()
+      setError('')
+      await refresh()
+    } catch (e) {
+      setError(String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <section className="settings-section">
+      <div className="section-head">
+        <h2>Agent episodes</h2>
+        {episodes.length > 0 && (
+          <button
+            className="btn btn-danger"
+            disabled={busy}
+            onClick={() => {
+              if (confirm('Forget all agent episodes, including any older than this list?')) run(clearEpisodes)
+            }}
+          >
+            Forget all
+          </button>
+        )}
+      </div>
+      <p className="hint">
+        Compact lessons distilled automatically from completed agent runs that used tools.
+        Relevant episodes can be recalled by meaning and keywords. Deleting a conversation also
+        deletes its episodes; normal chat never sees them.
+      </p>
+      {episodes.map((episode) => (
+        <div key={episode.id} className="card">
+          <div className="row">
+            <div className="grow">
+              <strong>{episode.goal}</strong>
+              <div className="muted">
+                [{episode.id}] · {episode.outcome} · {episode.tool_count} tools
+                {episode.use_count > 0 ? ` · recalled ${episode.use_count}×` : ''}
+                {' · '}{new Date(episode.created_at).toLocaleString()}
+              </div>
+            </div>
+            <button
+              className="btn btn-danger"
+              disabled={busy}
+              onClick={() => run(() => deleteEpisode(episode.id))}
+            >
+              Forget
+            </button>
+          </div>
+          <p>{episode.lesson}</p>
+          <details>
+            <summary>Run evidence</summary>
+            {episode.worked && <p><strong>Worked:</strong> {episode.worked}</p>}
+            {episode.failed && <p><strong>Failed:</strong> {episode.failed}</p>}
+            <p><strong>Final summary:</strong> {episode.summary}</p>
+            <p className="muted">
+              {episode.actions.map((action) => `${action.name} ${action.ok ? '✓' : '✗'}`).join(' → ')}
+              {' · '}Source conversation: {episode.conversation_id}
+            </p>
+          </details>
+        </div>
+      ))}
+      {episodes.length === 0 && (
+        <div className="card muted">No episodes yet - completed tool runs will appear here.</div>
+      )}
+      {error && <div className="form-error">⚠ {error}</div>}
+    </section>
+  )
+}
+
+function SkillSection() {
+  const [skills, setSkills] = useState<SkillEntry[]>([])
+  const [versions, setVersions] = useState<Record<string, SkillVersion[]>>({})
+  const [outcomes, setOutcomes] = useState<Record<string, SkillOutcome[]>>({})
+  const [reports, setReports] = useState<Record<string, SkillTestReport>>({})
+  const [status, setStatus] = useState('')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  const refresh = () => listSkills().then(setSkills).catch(console.error)
+  useEffect(() => {
+    refresh()
+  }, [])
+
+  async function run(action: () => Promise<unknown>): Promise<boolean> {
+    setBusy(true)
+    try {
+      await action()
+      setError('')
+      await refresh()
+      return true
+    } catch (e) {
+      setError(String(e))
+      return false
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function test(skill: SkillEntry) {
+    setBusy(true)
+    try {
+      const report = await testSkill(skill.id)
+      setReports((current) => ({ ...current, [skill.id]: report }))
+      setError('')
+      await refresh()
+    } catch (e) {
+      setError(String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function showVersions(skillId: string) {
+    try {
+      const history = await listSkillVersions(skillId)
+      setVersions((current) => ({ ...current, [skillId]: history }))
+      setError('')
+    } catch (e) {
+      setError(String(e))
+    }
+  }
+
+  async function showOutcomes(skillId: string) {
+    try {
+      const history = await listSkillOutcomes(skillId)
+      setOutcomes((current) => ({ ...current, [skillId]: history }))
+      setError('')
+    } catch (e) {
+      setError(String(e))
+    }
+  }
+
+  async function consolidate() {
+    await run(async () => {
+      const report = await consolidateSkills()
+      setStatus(
+        `Consolidated ${report.outcomes} outcomes across ${report.skills} skills: ` +
+        `${report.active} active, ${report.candidates} candidates, ${report.retired} retired.`,
+      )
+      const refreshed = await Promise.all(
+        Object.keys(outcomes).map(async (id) => [id, await listSkillOutcomes(id)] as const),
+      )
+      setOutcomes(Object.fromEntries(refreshed))
+    })
+  }
+
+  return (
+    <section className="settings-section">
+      <div className="section-head">
+        <h2>Agent skills</h2>
+        <div className="row">
+          <button className="btn" disabled={busy} onClick={consolidate}>
+            Consolidate
+          </button>
+          {skills.length > 0 && (
+            <button
+              className="btn btn-danger"
+              disabled={busy}
+              onClick={() => {
+                if (confirm('Delete all learned skills, outcome evidence, and version history?')) {
+                  run(clearSkills)
+                }
+              }}
+            >
+              Delete all
+            </button>
+          )}
+        </div>
+      </div>
+      <p className="hint">
+        Repeated successful episodes create and consolidate candidate workflows. Candidates remain
+        inactive until you test and activate them. Verified outcomes after actual use measure
+        reliability; two consecutive failures on the current version retire a skill from recall.
+        Skills never replay recorded commands or bypass tool approvals.
+      </p>
+      {status && <div className="muted">{status}</div>}
+      {skills.map((skill) => (
+        <div key={skill.id} className="card">
+          <div className="row">
+            <div className="grow">
+              <strong>{skill.name}</strong>
+              <div className="muted">
+                [{skill.id}] · v{skill.current_version} · {skill.status} · {skill.scope}
+                {skill.use_count > 0 ? ` · used ${skill.use_count}×` : ''}
+              </div>
+            </div>
+            <button className="btn" disabled={busy} onClick={() => test(skill)}>Test</button>
+            {skill.status !== 'active' ? (
+              <button
+                className="btn btn-primary"
+                disabled={busy || skill.last_test_status !== 'passed'}
+                title={skill.last_test_status === 'passed' ? 'Activate this skill' : 'Test the current version first'}
+                onClick={() => run(() => activateSkill(skill.id))}
+              >
+                Activate
+              </button>
+            ) : (
+              <button className="btn" disabled={busy} onClick={() => run(() => disableSkill(skill.id))}>
+                Disable
+              </button>
+            )}
+            <button className="btn btn-danger" disabled={busy} onClick={() => run(() => deleteSkill(skill.id))}>
+              Delete
+            </button>
+          </div>
+          <p>{skill.trigger_text}</p>
+          <div className="muted">
+            {skill.last_test_status ? `Last test: ${skill.last_test_status}` : 'Not tested'}
+            {' · '}Source episodes: {skill.source_episode_ids.join(', ')}
+          </div>
+          <div className="muted">
+            Reliability: {skill.success_count} succeeded · {skill.failure_count} failed ·{' '}
+            {skill.consecutive_failures} consecutive failure(s) on this version
+            {' · '}Last outcome: {skill.last_outcome ?? 'none'}
+            {skill.last_outcome_at ? ` (${new Date(skill.last_outcome_at).toLocaleString()})` : ''}
+          </div>
+          {skill.status === 'retired' && (
+            <div className="form-error">
+              Retired from recall after repeated failures. Test and explicitly activate this
+              version to restore it; consolidation never reactivates a skill automatically.
+            </div>
+          )}
+          {reports[skill.id] && (
+            <div className={reports[skill.id].passed ? 'muted' : 'form-error'}>
+              {reports[skill.id].message}
+              {reports[skill.id].errors.length > 0 ? `: ${reports[skill.id].errors.join('; ')}` : ''}
+            </div>
+          )}
+          <details>
+            <summary>Current procedure</summary>
+            <ol>
+              {skill.procedure.map((step) => (
+                <li key={step.step}><code>{step.tool}</code> — {step.instruction}</li>
+              ))}
+            </ol>
+            <strong>Verification</strong>
+            <ul>{skill.verification.map((item) => <li key={item}>{item}</li>)}</ul>
+          </details>
+          <div className="row">
+            <button className="btn" disabled={busy} onClick={() => showVersions(skill.id)}>
+              {versions[skill.id] ? 'Refresh versions' : 'Show versions'}
+            </button>
+            <button className="btn" disabled={busy} onClick={() => showOutcomes(skill.id)}>
+              {outcomes[skill.id] ? 'Refresh outcomes' : 'Show outcomes'}
+            </button>
+          </div>
+          {outcomes[skill.id] && (
+            <details open>
+              <summary>Verified outcome history ({outcomes[skill.id].length})</summary>
+              {outcomes[skill.id].length === 0 ? (
+                <p className="muted">No verified outcomes recorded for this skill yet.</p>
+              ) : (
+                outcomes[skill.id].map((outcome) => (
+                  <div key={outcome.id} className="muted">
+                    <strong>{outcome.outcome}</strong> · v{outcome.version} ·{' '}
+                    {new Date(outcome.created_at).toLocaleString()}
+                    <div>{outcome.note || 'No outcome note provided.'}</div>
+                    <div className="mono">
+                      Conversation: {outcome.conversation_id ?? 'not recorded'} · Run:{' '}
+                      {outcome.run_id ?? 'not recorded'}
+                    </div>
+                  </div>
+                ))
+              )}
+            </details>
+          )}
+          {versions[skill.id]?.map((version) => (
+            <div key={version.id} className="muted">
+              v{version.version} · {new Date(version.created_at).toLocaleString()} · {version.signature}
+              {version.version !== skill.current_version && (
+                <button
+                  className="btn"
+                  disabled={busy}
+                  onClick={async () => {
+                    if (await run(() => rollbackSkill(skill.id, version.version))) await showVersions(skill.id)
+                  }}
+                >
+                  Restore as new candidate
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      ))}
+      {skills.length === 0 && (
+        <div className="card muted">
+          No skills yet - related successful workflows in separate conversations will appear as candidates.
+        </div>
+      )}
       {error && <div className="form-error">⚠ {error}</div>}
     </section>
   )
