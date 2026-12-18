@@ -175,9 +175,15 @@ jobs, and everything it writes lands in a folder you choose.
   If you leave it blank or point it at a big existing directory, the planner
   has to wade through unrelated files — slower plans, and the swarm may even
   write into a project that has nothing to do with the task.
-- **Per-agent model pickers**: each of the four agents has a dropdown fed by
+- **Per-agent model pickers**: each of the twelve roles has a dropdown fed by
   the models your backend currently serves. Leave one on *default* to use the
   swarm config's routing. Your picks are remembered in the browser.
+- **Plan before you run**: the **Plan** button asks the local planner to split
+  your goal into a task graph, then lets you edit each task's workspace and text
+  before approving. Independent tasks can run in parallel in different
+  workspaces; the same workspace queues, and tasks using an exclusive model run
+  one at a time. **Orchestrate** skips the preview and starts planning and running
+  directly.
 - **Runs survive navigation.** Starting a task creates an entry in the
   sidebar's **Swarm runs** list — you can switch to another view or close the
   tab and the run keeps going; click the entry to reattach and watch it

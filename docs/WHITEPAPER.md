@@ -59,6 +59,7 @@ turn, and Section 21 is a candid account of what the system does not yet do well
 | Embedding | A numeric fingerprint of a passage of text, used to find passages with similar meaning. |
 | Prompt injection | Text hidden in a web page or document that tries to issue instructions to the AI as though you had written them. |
 | Agent swarm | A team of AIs with different jobs — planner, coders, reviewer, tester — that takes a whole task and loops until it works. |
+| Orchestrator | The top-level planner and supervisor above swarm runs: it turns one goal into a dependency graph of tasks, starts them when their workspace and model are free, retries failures, and enforces run and time budgets. |
 | Model loader | A small background service that starts and stops local models on your graphics cards, so a model uses memory only while it is needed. |
 | Loopback | The address `127.0.0.1`, meaning "this computer only" — unreachable from the network. |
 
@@ -68,7 +69,8 @@ Syrudas AI is a self-hosted AI workspace for Windows that runs entirely on the
 user's own machine. It offers streaming chat, an autonomous agent mode with
 tool use and Model Context Protocol (MCP) support, durable cross-conversation
 memory, local retrieval over the user's own files, a deep-research pipeline, a
-multi-agent coding swarm, a GPU-aware model loader with a management
+multi-agent coding swarm with a top-level orchestrator that decomposes a goal into
+a dependency-aware task graph, a GPU-aware model loader with a management
 dashboard, a blind model-comparison arena, an AI-assisted writing editor, a hardware-aware
 model cookbook, and an OpenAI-compatible endpoint that lets other tools use the
 same configured backends. What makes this breadth tractable for
@@ -1233,13 +1235,78 @@ generation counter (Section 5), applied to a process the server does not
 control: the record on disk is the truth, and any view of it is replaceable.
 
 Two honesty notes. The swarm is an external dependency — the bridge looks for
-it at a configured path (an environment variable overrides the default) and
-the view says plainly when it is not there, rather than simulating a degraded
+it at a configured path (an environment variable overrides the default) and the view says plainly when it is not there, rather than simulating a degraded
 mode. And the swarm's agents act under the CLI's own sandbox policy, not the
 per-call approval gate of Section 6: that gate belongs to the in-process
 agent, and a subprocess cannot park on its futures. Choosing to start a swarm
 run is the consent, and each run targets a workspace folder the user picks,
 which is where its writes land.
+
+**Above the run: the orchestrator.** A single codex-agent run already plans and
+reviews inside its workspace, but a larger goal can contain independent pieces.
+The top-level orchestrator (`server/orchestrator.py`) owns that goal and the
+plan above the runs. When asked to decompose, it calls a local planner model —
+`codestral` by default, and selectable per request from the UI — for a strict JSON
+task list of at most six tasks. Each task names an existing swarm profile, a
+workspace, an optional task text, and dependencies on earlier tasks. The reply is
+validated rather than trusted: profiles must exist, workspaces must resolve, a
+dependency may only point backwards, and `t<n>` ids are remapped into a stable
+order. The profile menu offered to the planner is first filtered against the
+loader's `/v1/models` list, so a plan cannot route work to a profile whose model
+the machine cannot serve; a planner reply naming an unknown profile falls back to a
+served default rather than an unavailable model. If the planner is down, returns
+unusable JSON, or the request is not decomposed at all, the orchestrator falls back
+to one task through an available profile.
+
+Planning and consent are deliberately separate. A dry-run endpoint
+(`POST /api/orchestrator/plan`) returns the plan without starting anything; the UI
+lets the user edit each task's workspace and text, then sends the approved plan back
+to `POST /api/orchestrator/start`. An approved plan is revalidated by the same
+parser instead of being planned again, and `decompose=False` preserves the simpler
+single-run path. Every plan task becomes an ordinary `swarm_runs` row, so it appears
+in the sidebar, keeps its own event log, and can be clicked from the task list.
+
+Execution is a dependency loop, not a fixed script. Tasks with no unsatisfied
+dependencies and free workspaces start together, so distinct workspaces fan out;
+tasks sharing a workspace queue behind the per-workspace lockfile. A task whose
+profile uses an exclusive model serializes against every other task, because that
+model spans both GPUs and cannot coexist with a second run. A failed, skipped, or
+stopped dependency marks its dependents `skipped`; a task that fails is retried up
+to its `max_runs` budget (default two) with the previous run's one-line error
+summary carried into the follow-up prompt, and the original task text is kept so a
+retry does not nest instructions. Two budgets cap the session as a whole:
+`max_total_runs` (default six) and `max_seconds` (default one hour). Once a budget
+is spent, pending tasks are skipped or the session fails, and any live child is
+stopped. Sessions are persisted in their own `orchestrator_runs` table (schema
+migration 9 → 10) with the plan, child run ids, current run, and attempt count.
+
+The swarm bridge underneath the orchestrator was hardened for the same kind of
+unattended operation. Workspace exclusivity is a lockfile under
+`data/swarm_locks/` plus an in-memory reservation placed before the first await, so
+two simultaneous requests cannot both win; the loser gets a 409, stale locks are
+cleaned up, and a run orphaned by a dead app process can be stopped from the
+sidebar. Every run has a wall-clock ceiling (`SYRUDAS_SWARM_MAX_SECONDS`, default
+3600 s) that terminates the process tree and records `timeout`. Failures persist a
+one-line `error_summary` — preferring the CLI's own `run_end.error`, then the last
+error-like stderr line — which the sidebar shows under the title, so a failure is
+legible without opening the event log. The models endpoint hides backends the
+loader reports as `failed`, and a `forge` profile (Codestral everywhere, with
+Qwen3-Coder-Next as debugger and coder escalation) joins the named starting points.
+
+At startup the server reconciles what the previous process left behind:
+`reconcile_orphan_runs()` scans the lockfiles, verifies that a live PID is really a
+`main.py … --json-events` process for that workspace before killing its tree,
+removes dead locks, and fails any `swarm_runs` row still marked `running`;
+`db.reconcile_orchestrator_runs()` fails sessions left `running` or `stopping`.
+Two candid limits remain. The single-run supervisor's `_wait_for_workspace` has no
+deadline of its own — a lock held by a reused live PID can stall a session until
+the user stops it — and the startup reconciler shells out serially per lockfile,
+which is harmless at present lock counts but worth bounding if they ever pile up.
+Also, because both fully served profiles currently use Qwen3-Coder-Next (an
+exclusive model), the plan loop serializes every task today; the fan-out path is
+implemented and tested but waits on a non-exclusive model being enabled. Explicit
+profile or model picks with unserved ids still pass through by design, so the
+caller's named choice is honoured rather than silently rewritten.
 
 ## 20. The model loader and the Models dashboard
 
@@ -1299,7 +1366,10 @@ editable config, browsable weight files — so a runtime that cannot do a thing
 is never shown offering it: under Ollama the dashboard drops the pin and port
 columns and becomes an honest read-only list with start/stop. Adding another
 runtime (vLLM, LM Studio) is a new driver module, not a change to the routes
-or the view.
+or the view. Two guardrails belong to the same seam: a backend the loader reports
+as `failed` is omitted from the swarm's model picker, and a backend marked
+`exclusive` (a tensor split spanning both GPUs) is treated as needing the whole
+machine, so the orchestrator serializes tasks that use it against every other run.
 
 ## 21. Limitations and roadmap
 
@@ -1350,7 +1420,12 @@ call, and can no longer shadow a builtin's name (Section 6). `file_write` refuse
 partial-view write-backs that silently destroyed the unread remainder of a file
 (Section 6). Image and video input is carried through the normalized message
 schema and translated at the provider edge (Section 14). And a run now has a
-record (below).
+record (below). This edition adds the top-level orchestrator and hardens the swarm
+bridge around it: plan preview and approval, dependency-aware task graphs,
+per-task retries with failure context, total-run and wall-clock budgets, workspace
+lockfiles with a startup race reservation, wall-clock run timeouts, one-line
+failure summaries, and startup reconciliation of orphaned runs and sessions
+(Section 19).
 
 This edition also reverses one stance the paper previously stated as a
 principle, and the same rule requires naming it: the approval gate is no
@@ -1377,8 +1452,11 @@ refuses only while content genuinely remains unseen. The general lesson is the o
 worth keeping — a safety check that leaves no correct path forward is not a safe
 system, it is a stuck one. Tool arguments are checked against the declared schema
 before dispatch, but only for shape — malformed JSON, missing required keys, unknown
-keys — not for type, so a wrong-typed value fails inside the tool rather than at the
-boundary, and the quality of that error varies by tool. The character-per-token ratio used to size the history budget is a heuristic
+keys — but not for type, so a wrong-typed value fails inside the tool rather than at
+the boundary, and the quality of that error varies by tool. The orchestrator's
+planning step is only as good as the local planner model: it asks for strict JSON
+with a 600-token cap and falls back to one task on failure, so complex goals are
+still decomposed conservatively rather than exhaustively. The character-per-token ratio used to size the history budget is a heuristic
 standing in for a real tokenizer, so the budget is approximately right rather than
 exactly right — safe in the direction that matters, since it errs toward sending
 less, but not precise.
@@ -1429,9 +1507,10 @@ know what it has built.
 ## 22. Conclusion
 
 Syrudas AI is an argument, made in code, that a genuinely capable AI workspace —
-streaming chat, consent-gated agency, a multi-agent swarm, GPU-aware local
-model serving, local retrieval, deep research, model comparison, a
-writing editor, protocol interoperability, and one-click distribution — fits inside a small, single-maintainer codebase
+streaming chat, consent-gated agency, a multi-agent swarm with a goal-level
+orchestrator, GPU-aware local model serving, local retrieval, deep research, model
+comparison, a writing editor, protocol interoperability, and one-click distribution —
+fits inside a small, single-maintainer codebase
 when one abstraction is chosen well and enforced everywhere. Each feature in
 this paper is less an invention than a consequence: route it through the
 normalized model and the provider contract, and history, export, streaming, and

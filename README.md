@@ -68,12 +68,22 @@ telemetry, no cloud component. The server binds to loopback and refuses anything
   sent mid-run **queues** instead of being refused. The agent can also undo its
   own edits with `file_restore`, and the keyboard works throughout: Esc stops a
   run, Y/N answers an approval prompt
-- **Agent swarm** — hand a whole task to a four-agent pipeline: a planner breaks it
-  down, a coder writes real files, a reviewer critiques, and a tester runs the result,
-  looping until it works. Each agent can use a different model (per-agent pickers fed
-  by your backend), every run targets a workspace folder you choose, and runs persist
-  server-side — navigate away, come back, reattach, stop, or delete. Setup and
-  multi-GPU model pinning: [docs/SETUP.md](docs/SETUP.md#4a-the-agent-swarm)
+- **Agent swarm** — hand a whole project to twelve role-specialized agents (planner,
+  coder, reviewer, tester, polisher, compiler, explorer, debugger, archivist, asset,
+  docs, release). Each role can use a different model (per-agent pickers fed by your
+  backend), the coder can be an ensemble with escalation, every run targets a workspace
+  folder you choose, and runs persist server-side — navigate away, come back,
+  reattach, stop, or delete. Workspace lockfiles, a wall-clock timeout, one-line failure
+  summaries, and startup reconciliation keep long runs from wedging or leaking after a
+  crash. Setup and multi-GPU model pinning:
+  [docs/SETUP.md](docs/SETUP.md#4a-the-agent-swarm)
+- **Run orchestrator** — give the planning layer a larger goal and it asks a local
+  planner model for a dependency-aware task plan. You can preview and edit each task
+  before approving; independent tasks fan out across distinct workspaces while
+  same-workspace work queues behind the workspace lock, tasks that need an exclusive
+  model serialize, failed dependencies skip their dependents, and failed tasks retry
+  with the previous failure summary. Sessions persist in SQLite with total-run and
+  wall-clock budgets, and orphaned sessions are failed at startup.
 - **Knowledge (local RAG)** — index files and folders into a local embedding index; the
   agent's `knowledge_search` tool quotes from them, so you can work with far more text
   than fits a context window. Needs any provider serving an embedding model
@@ -274,7 +284,7 @@ they behave identically wherever you invoke them from.
 
 ## Status
 
-Version 1.2.0, and single-maintainer by design. Windows-only in a deeper sense than
+Version 1.8.0, and single-maintainer by design. Windows-only in a deeper sense than
 packaging: the shell tool spawns PowerShell, hardware detection reads WMI, the desktop
 shell targets WebView2. Video support means sampled frames, not motion — a model sees
 8 stills, so fast action between them is invisible to it. API keys are stored in
