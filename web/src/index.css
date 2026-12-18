@@ -258,6 +258,18 @@ body {
   text-overflow: ellipsis;
 }
 
+/* Why a swarm run failed, on a second line under the title. */
+.conv-error-sub {
+  display: block;
+  font-size: 11px;
+  line-height: 1.3;
+  opacity: 0.65;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 190px;
+}
+
 .conv-delete,
 .conv-rename {
   visibility: hidden;

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { swarmChat, swarmModels, swarmRun, swarmStatus, swarmStopRun, type SwarmProfile } from '../api'
+import { swarmChat, swarmModels, swarmRun, swarmStatus, swarmStopRun, orchestratorStart, orchestratorPlan, orchestratorRun, orchestratorStop, type SwarmProfile, type OrchestratorTask, type OrchestratorPlan } from '../api'
 
 // One line of the swarm CLI's NDJSON stream. The swarm emits its own event
 // names; we only special-case the ones the UI renders distinctly and dim the
@@ -183,6 +183,14 @@ export default function SwarmView({
   const [workspace, setWorkspace] = useState('')
   const [running, setRunning] = useState(false)
   const [error, setError] = useState('')
+  const [orchNote, setOrchNote] = useState('')
+  const [orchSessionId, setOrchSessionId] = useState<string | null>(null)
+  const [orchTasks, setOrchTasks] = useState<OrchestratorTask[]>([])
+  const [plannerModel, setPlannerModel] = useState(
+    () => localStorage.getItem('syrudas.plannerModel') ?? 'codestral',
+  )
+  const [planPreview, setPlanPreview] = useState<OrchestratorPlan | null>(null)
+  const [planBusy, setPlanBusy] = useState(false)
   const [models, setModels] = useState<string[]>([])
   const [agents, setAgents] = useState<string[]>([])
   const [defaults, setDefaults] = useState<Record<string, string>>({})
@@ -485,7 +493,153 @@ export default function SwarmView({
     }
   }
 
+  async function orchestrate() {
+    const msg = message.trim()
+    if (!msg || running) return
+    setError('')
+    setOrchNote('')
+    setPlanPreview(null)
+    setRunning(true)
+    try {
+      const session = await orchestratorStart(
+        msg,
+        workspace.trim() || undefined,
+        profileId,
+        2,
+        agentModels,
+        coderModels,
+        true,
+        plannerModel,
+      )
+      const maxRuns = Number(session.plan?.max_runs ?? 2)
+      setOrchNote(`Orchestrator active — attempt ${session.attempts}/${maxRuns}; failed runs are retried automatically.`)
+      setOrchTasks(session.plan?.tasks ?? [])
+      setOrchSessionId(session.id)
+      if (session.current_run_id) onRunStarted?.(session.current_run_id)
+      onRunsChanged?.()
+    } catch (e) {
+      setError(String(e))
+    } finally {
+      setRunning(false)
+    }
+  }
+
+  async function previewPlan() {
+    const msg = message.trim()
+    if (!msg || running || planBusy) return
+    setError('')
+    setOrchNote('Planning…')
+    setPlanBusy(true)
+    try {
+      const plan = await orchestratorPlan(
+        msg,
+        workspace.trim() || undefined,
+        profileId,
+        2,
+        agentModels,
+        coderModels,
+        plannerModel,
+      )
+      setPlanPreview(plan)
+      setOrchTasks(plan.tasks)
+      setOrchNote(
+        plan.planned
+          ? `Plan ready — ${plan.tasks.length} task(s); edit and approve.`
+          : 'Planner unavailable — single-task plan; edit and approve.',
+      )
+    } catch (e) {
+      setError(String(e))
+      setOrchNote('')
+    } finally {
+      setPlanBusy(false)
+    }
+  }
+
+  function editPreviewTask(id: string, patch: Partial<OrchestratorTask>) {
+    setPlanPreview((prev) => prev
+      ? { ...prev, tasks: prev.tasks.map((t) => (t.id === id ? { ...t, ...patch } : t)) }
+      : prev)
+  }
+
+  async function approvePlan() {
+    const plan = planPreview
+    const msg = message.trim()
+    if (!plan || !msg || running || planBusy) return
+    setError('')
+    setPlanBusy(true)
+    try {
+      const session = await orchestratorStart(
+        msg,
+        workspace.trim() || undefined,
+        profileId,
+        2,
+        agentModels,
+        coderModels,
+        true,
+        plannerModel,
+        { summary: plan.summary, tasks: plan.tasks },
+      )
+      setPlanPreview(null)
+      const maxRuns = Number(session.plan?.max_runs ?? 2)
+      setOrchNote(`Orchestrator active — attempt ${session.attempts}/${maxRuns}; failed runs are retried automatically.`)
+      setOrchTasks(session.plan?.tasks ?? [])
+      setOrchSessionId(session.id)
+      if (session.current_run_id) onRunStarted?.(session.current_run_id)
+      onRunsChanged?.()
+    } catch (e) {
+      setError(String(e))
+    } finally {
+      setPlanBusy(false)
+    }
+  }
+
+  // Follow an orchestrator session: when it starts a retry (a new child run),
+  // select that run so the board shows the active attempt, and refresh the
+  // sidebar when the session settles.
+  useEffect(() => {
+    if (!orchSessionId) return
+    const sid = orchSessionId
+    let cancelled = false
+    const poll = async () => {
+      try {
+        const s = await orchestratorRun(sid)
+        if (cancelled) return
+        const maxRuns = Number(s.plan?.max_runs ?? 2)
+        setOrchNote(
+          `Orchestrator ${s.status} — attempt ${s.attempts}/${maxRuns}` +
+            (s.error ? `: ${s.error}` : ''),
+        )
+        setOrchTasks(s.plan?.tasks ?? [])
+        if (s.current_run_id) onRunStarted?.(s.current_run_id)
+        onRunsChanged?.()
+        if (s.status === 'running') {
+          window.setTimeout(() => void poll(), 3000)
+        } else {
+          setOrchSessionId(null)
+        }
+      } catch {
+        if (!cancelled) window.setTimeout(() => void poll(), 5000)
+      }
+    }
+    void poll()
+    return () => {
+      cancelled = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [orchSessionId])
+
   function stop() {
+    if (orchSessionId) {
+      const sid = orchSessionId
+      setOrchNote('Stopping orchestrator…')
+      orchestratorStop(sid)
+        .catch((e) => setError(String(e)))
+        .finally(() => {
+          setOrchSessionId(null)
+          onRunsChanged?.()
+        })
+      return
+    }
     // detach the live stream, then tell the server to actually terminate the
     // CLI - closing the stream alone no longer stops the run (by design, so
     // navigation can't kill it)
@@ -664,6 +818,70 @@ export default function SwarmView({
         </div>
       )}
 
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, padding: '0 0 6px' }}>
+        <span style={{ opacity: 0.7 }}>Planner</span>
+        <select
+          value={plannerModel}
+          disabled={unavailable || planBusy}
+          onChange={(e) => {
+            setPlannerModel(e.target.value)
+            localStorage.setItem('syrudas.plannerModel', e.target.value)
+          }}
+        >
+          {Array.from(new Set([plannerModel, ...models])).map((m) => (
+            <option key={m} value={m}>{m}</option>
+          ))}
+        </select>
+      </div>
+      {orchNote && (
+        <div style={{ fontSize: 12, opacity: 0.75, padding: '0 0 6px' }}>{orchNote}</div>
+      )}
+      {planPreview ? (
+        <div style={{ border: '1px solid rgba(128,128,128,0.35)', padding: 8, marginBottom: 8, fontSize: 12 }}>
+          <div style={{ fontWeight: 600, marginBottom: 6 }}>Plan: {planPreview.summary}</div>
+          {planPreview.tasks.map((t) => (
+            <div key={t.id} style={{ marginBottom: 8 }}>
+              <div>
+                <strong>{t.title}</strong>{' '}
+                <span style={{ opacity: 0.7 }}>{t.profile_id}{t.depends_on?.length ? ` · after ${t.depends_on.join(',')}` : ''}</span>
+              </div>
+              <input
+                value={t.workspace}
+                onChange={(e) => editPreviewTask(t.id, { workspace: e.target.value })}
+                style={{ width: '100%', marginBottom: 4 }}
+              />
+              <textarea
+                value={t.task ?? t.original_task ?? ''}
+                rows={2}
+                onChange={(e) => editPreviewTask(t.id, { task: e.target.value })}
+                style={{ width: '100%' }}
+              />
+            </div>
+          ))}
+          <button className="btn btn-primary" disabled={planBusy} onClick={() => void approvePlan()}>
+            Approve &amp; run
+          </button>{' '}
+          <button className="btn" disabled={planBusy} onClick={() => { setPlanPreview(null); setOrchNote('') }}>
+            Cancel
+          </button>
+        </div>
+      ) : orchTasks.length > 0 && (
+        <div style={{ fontSize: 12, opacity: 0.8, padding: '0 0 8px', lineHeight: 1.5 }}>
+          {orchTasks.map((t) => (
+            <div
+              key={t.id}
+              title={t.workspace}
+              onClick={() => { if (t.run_id) onRunStarted?.(t.run_id) }}
+              style={{ cursor: t.run_id ? 'pointer' : 'default' }}
+            >
+              {t.status === 'success' ? '✓' : t.status === 'failed' ? '✗' : t.status === 'running' ? '●' : '○'}{' '}
+              {t.title}
+              {t.attempts > 1 ? ` (try ${t.attempts})` : ''}
+              {t.status === 'failed' && t.error ? ` — ${t.error}` : ''}
+            </div>
+          ))}
+        </div>
+      )}
       <div className="composer">
         <textarea
           value={message}
@@ -680,17 +898,37 @@ export default function SwarmView({
             }
           }}
         />
-        {running ? (
+        {running || orchSessionId ? (
           <button className="btn btn-danger" onClick={stop}>
             Stop
           </button>
         ) : (
           <button
             className="btn btn-primary"
-            disabled={!message.trim() || unavailable}
+            disabled={!message.trim() || unavailable || !!planPreview}
             onClick={() => void send()}
           >
             Send
+          </button>
+        )}
+        {!running && !orchSessionId && !planPreview && (
+          <button
+            className="btn"
+            disabled={!message.trim() || unavailable || planBusy}
+            onClick={() => void previewPlan()}
+            title="Ask the planner for tasks, preview and edit them before running"
+          >
+            Plan
+          </button>
+        )}
+        {!running && !orchSessionId && !planPreview && (
+          <button
+            className="btn"
+            disabled={!message.trim() || unavailable || planBusy}
+            onClick={() => void orchestrate()}
+            title="Plan the goal with the local planner, run its tasks (parallel across workspaces), and retry failed runs"
+          >
+            Orchestrate
           </button>
         )}
       </div>

@@ -1,0 +1,388 @@
+"""Tests for the top-level orchestrator (goal -> child runs -> retry)."""
+import asyncio
+from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from server import orchestrator  # noqa: E402
+
+
+def test_choose_profile_keywords_and_validation():
+    assert orchestrator.choose_profile("fix the NPC contract")["id"] == "forge"
+    assert orchestrator.choose_profile("heavy full repo rewrite")["id"] == "heavy-coding"
+    assert orchestrator.choose_profile("design the architecture")["id"] == "reasoning"
+    try:
+        orchestrator.choose_profile("x", "nope")
+    except Exception as exc:
+        assert "Unknown swarm profile" in str(exc)
+    else:
+        raise AssertionError("unknown profile should raise")
+
+
+def test_followup_message_carries_status_and_summary():
+    msg = orchestrator._followup_message("build the game", "failed", "engine tools failed")
+    assert "failed" in msg
+    assert "engine tools failed" in msg
+    assert "build the game" in msg
+
+
+def test_start_creates_session_and_first_run(monkeypatch):
+    store = {}
+
+    async def create(goal, workspace, profile_id, plan):
+        row = {
+            "id": "orch1", "goal": goal, "workspace": workspace,
+            "profile_id": profile_id, "status": "running", "error": "",
+            "plan": plan, "current_run_id": None, "run_ids": [],
+            "attempts": 0, "created_at": "now", "updated_at": "now",
+        }
+        store["orch1"] = row
+        return dict(row)
+
+    async def update(sid, **fields):
+        store[sid].update(fields)
+
+    async def get(sid):
+        row = store.get(sid)
+        return dict(row) if row else None
+
+    async def no_runs():
+        return []
+
+    async def fake_start(message, workspace, agent_models, coder_models):
+        assert message == "fix the build"
+        assert workspace == "W"
+        assert agent_models and coder_models
+        return {"id": "run1", "workspace": workspace}, None
+
+    async def fake_supervise(sid, run_id):
+        return None
+
+    monkeypatch.setattr(orchestrator.db, "create_orchestrator_run", create)
+    monkeypatch.setattr(orchestrator.db, "update_orchestrator_run", update)
+    monkeypatch.setattr(orchestrator.db, "get_orchestrator_run", get)
+    monkeypatch.setattr(orchestrator.db, "list_swarm_runs", no_runs)
+    monkeypatch.setattr(orchestrator, "start_swarm_run", fake_start)
+    monkeypatch.setattr(orchestrator, "_supervise", fake_supervise)
+
+    async def main():
+        session = await orchestrator.start("fix the build", workspace="W",
+                                           profile_id="forge", max_runs=2)
+        task = orchestrator._TASKS.get("orch1")
+        if task:
+            await task
+        return session
+
+    session = asyncio.run(main())
+    assert session["current_run_id"] == "run1"
+    assert session["run_ids"] == ["run1"]
+    assert session["attempts"] == 1
+    assert session["plan"]["max_runs"] == 2
+    assert session["plan"]["agent_models"]
+
+
+def test_supervisor_retries_failed_run_until_success(monkeypatch):
+    store = {"orch1": {
+        "id": "orch1", "goal": "build the game", "workspace": "W",
+        "profile_id": "forge", "status": "running", "error": "",
+        "plan": {"max_runs": 2, "agent_models": {"coder": "x"},
+                 "coder_models": ["x"]},
+        "current_run_id": "run1", "run_ids": ["run1"], "attempts": 1,
+    }}
+    started = []
+
+    async def get(sid):
+        return dict(store[sid])
+
+    async def update(sid, **fields):
+        store[sid].update(fields)
+
+    async def get_swarm_run(rid):
+        return {"id": rid, "status": "failed",
+                "error_summary": "engine tools failed" if rid == "run1" else ""}
+
+    async def fake_wait_run(sid, rid):
+        return "failed" if rid == "run1" else "success"
+
+    async def fake_wait_ws(workspace, sid):
+        return True
+
+    async def fake_start(message, workspace, agent_models, coder_models):
+        started.append(message)
+        return {"id": "run2", "workspace": workspace}, None
+
+    monkeypatch.setattr(orchestrator.db, "get_orchestrator_run", get)
+    monkeypatch.setattr(orchestrator.db, "update_orchestrator_run", update)
+    monkeypatch.setattr(orchestrator.db, "get_swarm_run", get_swarm_run)
+    monkeypatch.setattr(orchestrator, "_wait_for_run", fake_wait_run)
+    monkeypatch.setattr(orchestrator, "_wait_for_workspace", fake_wait_ws)
+    monkeypatch.setattr(orchestrator, "start_swarm_run", fake_start)
+
+    asyncio.run(orchestrator._supervise("orch1", "run1"))
+    assert store["orch1"]["status"] == "success"
+    assert store["orch1"]["run_ids"] == ["run1", "run2"]
+    assert store["orch1"]["attempts"] == 2
+    assert started and "engine tools failed" in started[0]
+
+
+def test_parse_plan_normalizes_and_orders_dependencies(tmp_path):
+    import json as _json
+
+    profiles = orchestrator._profiles()
+    forge = orchestrator.choose_profile("x", "forge")
+    content = "```json\n" + _json.dumps({
+        "summary": "two steps",
+        "tasks": [
+            {"id": "a", "title": "A", "profile_id": "nope",
+             "workspace": "/not/a/real/place", "task": "do A",
+             "depends_on": ["c"]},
+            {"id": "b", "title": "B", "profile_id": "forge",
+             "workspace": str(tmp_path), "task": "do B",
+             "depends_on": ["a"]},
+        ],
+    }) + "\n```"
+    plan = orchestrator._parse_plan(content, str(tmp_path), profiles, forge)
+    assert plan is not None
+    tasks = plan["tasks"]
+    assert [t["id"] for t in tasks] == ["t1", "t2"]
+    assert tasks[0]["profile_id"] == "forge"
+    assert tasks[0]["workspace"] == str(tmp_path)
+    assert tasks[0]["depends_on"] == []          # unknown dep dropped
+    assert tasks[1]["workspace"] == str(tmp_path)
+    assert tasks[1]["depends_on"] == ["t1"]
+
+
+def test_plan_loop_fans_out_distinct_workspaces(monkeypatch):
+    store = {"orch1": {
+        "id": "orch1", "goal": "g", "workspace": "W1", "profile_id": "forge",
+        "status": "running", "error": "",
+        "plan": {"max_runs": 2, "tasks": [
+            {"id": "t1", "title": "A", "workspace": "W1", "profile_id": "forge",
+             "task": "do A", "original_task": "do A", "depends_on": [],
+             "status": "pending", "run_id": None, "attempts": 0, "error": "",
+             "agent_models": {}, "coder_models": []},
+            {"id": "t2", "title": "B", "workspace": "W2", "profile_id": "forge",
+             "task": "do B", "original_task": "do B", "depends_on": [],
+             "status": "pending", "run_id": None, "attempts": 0, "error": "",
+             "agent_models": {}, "coder_models": []},
+        ]},
+        "current_run_id": None, "run_ids": [], "attempts": 0,
+    }}
+    started = []
+
+    async def get(sid):
+        return dict(store[sid])
+
+    async def update(sid, **fields):
+        store[sid].update(fields)
+
+    async def get_swarm_run(rid):
+        return {"id": rid, "status": "success", "error_summary": ""}
+
+    async def fake_start(message, workspace, agent_models, coder_models):
+        rid = f"run{len(started) + 1}"
+        started.append((message, workspace, rid))
+        return {"id": rid, "workspace": workspace}, None
+
+    async def fake_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(orchestrator.db, "get_orchestrator_run", get)
+    monkeypatch.setattr(orchestrator.db, "update_orchestrator_run", update)
+    monkeypatch.setattr(orchestrator.db, "get_swarm_run", get_swarm_run)
+    monkeypatch.setattr(orchestrator, "start_swarm_run", fake_start)
+    monkeypatch.setattr(orchestrator, "_active_run_in_workspace", lambda ws: False)
+    monkeypatch.setattr(orchestrator.asyncio, "sleep", fake_sleep)
+
+    asyncio.run(orchestrator._plan_loop("orch1"))
+    assert {s[0] for s in started} == {"do A", "do B"}
+    assert {s[1] for s in started} == {"W1", "W2"}
+    assert store["orch1"]["status"] == "success"
+    assert len(store["orch1"]["run_ids"]) == 2
+
+
+def test_available_profile_skips_unserved_models(monkeypatch):
+    async def ids(port):
+        return {"codestral", "qwen3-coder-next"}
+
+    monkeypatch.setattr(orchestrator, "_loader_model_ids", ids)
+    reasoning = orchestrator.choose_profile("x", "reasoning")
+    got = asyncio.run(orchestrator._available_profile(reasoning, orchestrator._profiles()))
+    assert got["id"] == "forge"
+
+
+def test_start_switches_unserved_keyword_profile(monkeypatch):
+    """decompose=False has no planner to filter profiles, so the goal-keyword
+    pick must itself be checked against the live loader: "design ..." picks
+    reasoning, whose coder (qwen3.8) is disabled, and the child would 503."""
+    store = {}
+    captured = {}
+
+    async def ids(port):
+        return {"codestral", "qwen3-coder-next", "gpt-oss-20b"}
+
+    async def create(goal, workspace, profile_id, plan):
+        row = {"id": "orch1", "goal": goal, "workspace": workspace,
+               "profile_id": profile_id, "status": "running", "error": "",
+               "plan": plan, "current_run_id": None, "run_ids": [],
+               "attempts": 0}
+        store["orch1"] = row
+        return dict(row)
+
+    async def update(sid, **fields):
+        store[sid].update(fields)
+
+    async def get(sid):
+        return dict(store[sid]) if sid in store else None
+
+    async def no_runs():
+        return []
+
+    async def fake_start(message, workspace, agent_models, coder_models):
+        captured["models"] = set((agent_models or {}).values()) | set(coder_models or [])
+        return {"id": "run1", "workspace": workspace}, None
+
+    async def fake_supervise(sid, run_id):
+        return None
+
+    monkeypatch.setattr(orchestrator, "_loader_model_ids", ids)
+    monkeypatch.setattr(orchestrator.db, "create_orchestrator_run", create)
+    monkeypatch.setattr(orchestrator.db, "update_orchestrator_run", update)
+    monkeypatch.setattr(orchestrator.db, "get_orchestrator_run", get)
+    monkeypatch.setattr(orchestrator.db, "list_swarm_runs", no_runs)
+    monkeypatch.setattr(orchestrator, "start_swarm_run", fake_start)
+    monkeypatch.setattr(orchestrator, "_supervise", fake_supervise)
+
+    async def main():
+        session = await orchestrator.start("design the architecture",
+                                           workspace="W")
+        task = orchestrator._TASKS.pop("orch1", None)
+        if task:
+            task.cancel()
+        return session
+
+    session = asyncio.run(main())
+    assert session["profile_id"] == "forge"
+    assert captured["models"] <= {"codestral", "qwen3-coder-next", "gpt-oss-20b"}
+
+
+def test_plan_fallback_profile_is_always_served(tmp_path):
+    """_parse_plan hands the default profile to every task that names an unknown
+    one. When the planner filtered the list down to served profiles, the
+    goal-keyword default must be filtered too - otherwise a hallucinated
+    profile id routes the run back to qwen3.8 and the child 503s."""
+    import json as _json
+
+    served = {"codestral", "qwen3-coder-next"}
+    usable = [p for p in orchestrator._profiles()
+              if orchestrator._profile_models(p) <= served]
+    # "design the architecture" picks reasoning, whose coder is qwen3.8 (unserved)
+    keyword = orchestrator.choose_profile("design the architecture")
+    assert keyword["id"] == "reasoning"
+    assert orchestrator._served_default(keyword, usable)["id"] == "forge"
+
+    plan = orchestrator._parse_plan(
+        _json.dumps({"summary": "s", "tasks": [
+            {"title": "A", "task": "do A", "profile_id": "reasoning"},
+            {"title": "B", "task": "do B", "profile_id": "made-up"},
+        ]}), str(tmp_path), usable, keyword)
+    assert plan is not None
+    for task in plan["tasks"]:
+        assert task["profile_id"] in {p["id"] for p in usable}
+        used = set(task["agent_models"].values()) | set(task["coder_models"])
+        assert used <= served
+
+
+def test_preview_reports_the_profile_start_would_run(monkeypatch):
+    """preview() feeds the approval step, so it must name the profile the run
+    will use: an explicit pick is honored (start() does not availability-check
+    it), the goal-keyword pick still falls back to a served profile."""
+    async def ids(port):
+        return {"codestral", "qwen3-coder-next", "gpt-oss-20b"}
+
+    async def no_plan(*args, **kwargs):
+        return None
+
+    async def no_runs():
+        return []
+
+    monkeypatch.setattr(orchestrator, "_loader_model_ids", ids)
+    monkeypatch.setattr(orchestrator, "plan_tasks", no_plan)
+    monkeypatch.setattr(orchestrator.db, "list_swarm_runs", no_runs)
+
+    explicit = asyncio.run(orchestrator.preview(
+        "design the architecture", workspace="W", profile_id="everyday"))
+    assert explicit["profile_id"] == "everyday"
+    assert explicit["profile_name"] == "Everyday"
+    assert explicit["tasks"][0]["profile_id"] == "everyday"
+
+    auto = asyncio.run(orchestrator.preview(
+        "design the architecture", workspace="W"))
+    assert auto["profile_id"] == "forge"
+    assert set(auto["agent_models"].values()) <= {"codestral", "qwen3-coder-next",
+                                                 "gpt-oss-20b"}
+
+
+def test_plan_loop_respects_total_run_budget(monkeypatch):
+    store = {"orch1": {
+        "id": "orch1", "goal": "g", "workspace": "W", "profile_id": "forge",
+        "status": "running", "error": "",
+        "plan": {"max_runs": 2, "max_total_runs": 1, "max_seconds": 0,
+                 "attempts": 0, "started_at": 0,
+                 "tasks": [
+                     {"id": "t1", "title": "A", "workspace": "W",
+                      "profile_id": "forge", "task": "do A",
+                      "original_task": "do A", "depends_on": [],
+                      "status": "pending", "run_id": None, "attempts": 0,
+                      "error": "", "agent_models": {}, "coder_models": []},
+                 ]},
+        "current_run_id": None, "run_ids": [], "attempts": 1,
+    }}
+
+    async def get(sid):
+        return dict(store[sid])
+
+    async def update(sid, **fields):
+        store[sid].update(fields)
+
+    monkeypatch.setattr(orchestrator.db, "get_orchestrator_run", get)
+    monkeypatch.setattr(orchestrator.db, "update_orchestrator_run", update)
+
+    asyncio.run(orchestrator._plan_loop("orch1"))
+    assert store["orch1"]["status"] == "failed"
+    assert "budget" in store["orch1"]["error"].lower()
+    assert store["orch1"]["plan"]["tasks"][0]["status"] == "skipped"
+
+
+def test_supervisor_stops_when_budget_exhausted(monkeypatch):
+    store = {"orch1": {
+        "id": "orch1", "goal": "g", "workspace": "W", "profile_id": "forge",
+        "status": "running", "error": "",
+        "plan": {"max_runs": 1}, "current_run_id": "run1",
+        "run_ids": ["run1"], "attempts": 1,
+    }}
+
+    async def get(sid):
+        return dict(store[sid])
+
+    async def update(sid, **fields):
+        store[sid].update(fields)
+
+    async def get_swarm_run(rid):
+        return {"id": rid, "status": "failed", "error_summary": "boom"}
+
+    async def fake_wait_run(sid, rid):
+        return "failed"
+
+    monkeypatch.setattr(orchestrator.db, "get_orchestrator_run", get)
+    monkeypatch.setattr(orchestrator.db, "update_orchestrator_run", update)
+    monkeypatch.setattr(orchestrator.db, "get_swarm_run", get_swarm_run)
+    monkeypatch.setattr(orchestrator, "_wait_for_run", fake_wait_run)
+
+    asyncio.run(orchestrator._supervise("orch1", "run1"))
+    assert store["orch1"]["status"] == "failed"
+    assert store["orch1"]["error"] == "boom"
+    assert store["orch1"]["run_ids"] == ["run1"]

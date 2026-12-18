@@ -1,0 +1,79 @@
+"""Route-level smoke tests for /api/orchestrator (no subprocesses)."""
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+try:
+    from fastapi.testclient import TestClient
+    from server.main import app
+    from server import orchestrator
+    _OK = True
+except Exception:  # pragma: no cover
+    _OK = False
+
+pytestmark = pytest.mark.skipif(not _OK, reason="fastapi not installed")
+
+
+def test_start_route_returns_session(monkeypatch):
+    async def fake_start(goal, workspace, profile_id, max_runs, *_args):
+        return {"id": "o1", "goal": goal, "workspace": workspace,
+                "profile_id": profile_id, "status": "running",
+                "attempts": 1, "current_run_id": "r1",
+                "run_ids": ["r1"], "plan": {"max_runs": max_runs}}
+
+    monkeypatch.setattr(orchestrator, "start", fake_start)
+    client = TestClient(app, base_url="http://localhost")
+    resp = client.post("/api/orchestrator/start", json={
+        "goal": "fix the build", "workspace": "W", "profile_id": "forge",
+        "max_runs": 2})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["current_run_id"] == "r1"
+    assert body["profile_id"] == "forge"
+
+
+def test_preview_route_returns_plan(monkeypatch):
+    async def fake_preview(goal, workspace, profile_id, max_runs,
+                           agent_models=None, coder_models=None,
+                           planner_model=None):
+        return {"summary": "one task", "planned": True,
+                "profile_id": profile_id or "forge", "workspace": workspace,
+                "max_runs": max_runs,
+                "tasks": [{"id": "t1", "title": "T", "workspace": workspace,
+                           "profile_id": "forge", "task": goal}]}
+
+    monkeypatch.setattr(orchestrator, "preview", fake_preview)
+    client = TestClient(app, base_url="http://localhost")
+    resp = client.post("/api/orchestrator/plan", json={
+        "goal": "fix it", "workspace": "W", "profile_id": "forge"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["planned"] is True
+    assert body["tasks"][0]["task"] == "fix it"
+
+
+def test_unknown_session_is_404(monkeypatch):
+    async def missing(sid):
+        return None
+
+    monkeypatch.setattr(orchestrator.db, "get_orchestrator_run", missing)
+    client = TestClient(app, base_url="http://localhost")
+    resp = client.get("/api/orchestrator/runs/nope")
+    assert resp.status_code == 404
+
+
+def test_stop_route(monkeypatch):
+    async def fake_stop(sid):
+        return {"id": sid, "status": "stopped", "error": "stopped by user"}
+
+    monkeypatch.setattr(orchestrator, "stop", fake_stop)
+    client = TestClient(app, base_url="http://localhost")
+    resp = client.post("/api/orchestrator/runs/o1/stop")
+    assert resp.status_code == 200
+    assert resp.json()["ok"] is True
+    assert resp.json()["session"]["status"] == "stopped"

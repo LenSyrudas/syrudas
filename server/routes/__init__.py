@@ -5,6 +5,7 @@ from . import (
     episodes, hardware, knowledge, loader, mcp, memories, providers, runs, settings,
     skills, swarm,
 )
+from . import orchestrator
 
 api_router = APIRouter(prefix="/api")
 api_router.include_router(conversations.router)
@@ -25,3 +26,4 @@ api_router.include_router(cookbook.router)
 api_router.include_router(chat.router)
 api_router.include_router(runs.router)
 api_router.include_router(swarm.router)
+api_router.include_router(orchestrator.router)

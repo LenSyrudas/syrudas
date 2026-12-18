@@ -190,6 +190,7 @@ CREATE TABLE IF NOT EXISTS swarm_runs (
     status TEXT NOT NULL DEFAULT 'running',
     duration_s REAL,
     events TEXT NOT NULL DEFAULT '',
+    error_summary TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -248,6 +249,15 @@ async def _add_auto_approved_column(conn: aiosqlite.Connection) -> None:
     cols = {r["name"] for r in await conn.execute_fetchall("PRAGMA table_info(messages)")}
     if "auto_approved" not in cols:
         await conn.execute("ALTER TABLE messages ADD COLUMN auto_approved INTEGER")
+
+
+async def _add_swarm_error_summary_column(conn: aiosqlite.Connection) -> None:
+    """One-line reason a swarm run failed, for the sidebar without opening the log."""
+
+    cols = {r["name"] for r in await conn.execute_fetchall("PRAGMA table_info(swarm_runs)")}
+    if "error_summary" not in cols:
+        await conn.execute(
+            "ALTER TABLE swarm_runs ADD COLUMN error_summary TEXT NOT NULL DEFAULT ''")
 
 
 async def _add_attachments_column(conn: aiosqlite.Connection) -> None:
@@ -377,6 +387,28 @@ async def _add_skill_outcomes(conn: aiosqlite.Connection) -> None:
     """)
 
 
+async def _add_orchestrator_runs(conn: aiosqlite.Connection) -> None:
+    """9 -> 10: top-level orchestrator sessions (goal, plan, child runs)."""
+    await conn.executescript("""
+        CREATE TABLE IF NOT EXISTS orchestrator_runs (
+            id TEXT PRIMARY KEY,
+            goal TEXT NOT NULL,
+            workspace TEXT NOT NULL,
+            profile_id TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL,
+            error TEXT NOT NULL DEFAULT '',
+            plan TEXT NOT NULL DEFAULT '{}',
+            current_run_id TEXT,
+            run_ids TEXT NOT NULL DEFAULT '[]',
+            attempts INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_orchestrator_runs_updated
+            ON orchestrator_runs(updated_at);
+    """)
+
+
 MIGRATIONS = [
     _add_token_columns,        # 0 -> 1: per-message token accounting
     _add_auto_approve_column,  # 1 -> 2: per-conversation auto-approve for agent runs
@@ -386,6 +418,8 @@ MIGRATIONS = [
     _add_episodes_table,        # 5 -> 6: distilled, searchable agent experiences
     _add_skills_tables,         # 6 -> 7: reviewed, versioned procedural memory
     _add_skill_outcomes,        # 7 -> 8: measured feedback and consolidation
+    _add_swarm_error_summary_column,  # 8 -> 9: why a swarm run failed, in the summary
+    _add_orchestrator_runs,           # 9 -> 10: top-level orchestrator sessions
 ]
 SCHEMA_VERSION = len(MIGRATIONS)
 
@@ -1454,19 +1488,32 @@ async def append_swarm_event(run_id: str, line: str) -> None:
     await db.commit()
 
 
-async def finish_swarm_run(run_id: str, status: str, duration_s: Optional[float]) -> None:
+async def finish_swarm_run(run_id: str, status: str, duration_s: Optional[float],
+                           error_summary: str = "") -> None:
     db = await get_db()
     await db.execute(
-        "UPDATE swarm_runs SET status = ?, duration_s = ?, updated_at = ? WHERE id = ?",
-        (status, duration_s, now(), run_id))
+        "UPDATE swarm_runs SET status = ?, duration_s = ?, error_summary = ?,"
+        " updated_at = ? WHERE id = ?",
+        (status, duration_s, error_summary or "", now(), run_id))
     await db.commit()
+
+
+async def reconcile_running_swarm_runs(error: str) -> int:
+    """Fail runs whose in-memory consumer died with the previous app process."""
+    db = await get_db()
+    cursor = await db.execute(
+        "UPDATE swarm_runs SET status = 'failed', error_summary = ?, updated_at = ?"
+        " WHERE status = 'running'", (error, now()))
+    await db.commit()
+    return cursor.rowcount or 0
 
 
 async def list_swarm_runs() -> list[dict]:
     """Summaries for the sidebar; the event log stays in the detail call."""
     db = await get_db()
     rows = await db.execute_fetchall(
-        "SELECT id,title,task,workspace,status,duration_s,created_at,updated_at"
+        "SELECT id,title,task,workspace,status,duration_s,error_summary,"
+        "created_at,updated_at"
         " FROM swarm_runs ORDER BY updated_at DESC")
     return [dict(r) for r in rows]
 
@@ -1482,3 +1529,78 @@ async def delete_swarm_run(run_id: str) -> bool:
     cursor = await db.execute("DELETE FROM swarm_runs WHERE id = ?", (run_id,))
     await db.commit()
     return cursor.rowcount > 0
+
+
+# --- top-level orchestrator sessions ---
+
+def _orchestrator_row(row) -> dict:
+    out = dict(row)
+    for key, empty in (("plan", {}), ("run_ids", [])):
+        try:
+            out[key] = json.loads(out.get(key) or json.dumps(empty))
+        except (TypeError, ValueError):
+            out[key] = empty
+    return out
+
+
+async def create_orchestrator_run(goal: str, workspace: str, profile_id: str,
+                                  plan: dict) -> dict:
+    db = await get_db()
+    row = {
+        "id": new_id(), "goal": goal, "workspace": workspace,
+        "profile_id": profile_id, "status": "running", "error": "",
+        "plan": json.dumps(plan), "current_run_id": None,
+        "run_ids": "[]", "attempts": 0,
+        "created_at": now(), "updated_at": now(),
+    }
+    await db.execute(
+        "INSERT INTO orchestrator_runs"
+        " (id,goal,workspace,profile_id,status,error,plan,current_run_id,"
+        "  run_ids,attempts,created_at,updated_at)"
+        " VALUES (:id,:goal,:workspace,:profile_id,:status,:error,:plan,"
+        "  :current_run_id,:run_ids,:attempts,:created_at,:updated_at)", row)
+    await db.commit()
+    return _orchestrator_row(row)
+
+
+async def update_orchestrator_run(run_id: str, **fields) -> None:
+    allowed = {"status", "error", "plan", "current_run_id", "run_ids",
+               "attempts"}
+    updates = {k: v for k, v in fields.items() if k in allowed}
+    if not updates:
+        return
+    for key in ("plan", "run_ids"):
+        if key in updates:
+            updates[key] = json.dumps(updates[key])
+    updates["updated_at"] = now()
+    sets = ", ".join(f"{k} = ?" for k in updates)
+    db = await get_db()
+    await db.execute(
+        f"UPDATE orchestrator_runs SET {sets} WHERE id = ?",  # noqa: S608
+        (*updates.values(), run_id))
+    await db.commit()
+
+
+async def get_orchestrator_run(run_id: str) -> Optional[dict]:
+    db = await get_db()
+    rows = await db.execute_fetchall(
+        "SELECT * FROM orchestrator_runs WHERE id = ?", (run_id,))
+    return _orchestrator_row(rows[0]) if rows else None
+
+
+async def list_orchestrator_runs() -> list[dict]:
+    db = await get_db()
+    rows = await db.execute_fetchall(
+        "SELECT * FROM orchestrator_runs ORDER BY updated_at DESC")
+    return [_orchestrator_row(r) for r in rows]
+
+
+async def reconcile_orchestrator_runs() -> int:
+    """Fail sessions whose in-memory supervisor died with the previous app."""
+    db = await get_db()
+    cursor = await db.execute(
+        "UPDATE orchestrator_runs SET status = 'failed', error = ?, updated_at = ?"
+        " WHERE status IN ('running', 'stopping')",
+        ("app restarted while orchestrating", now()))
+    await db.commit()
+    return cursor.rowcount or 0

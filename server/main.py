@@ -49,6 +49,11 @@ _setup_logging()
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await db.get_db()
+    # A previous process's in-memory supervisors are gone: stop orphan
+    # codex-agent children, then fail any run/session rows still marked live.
+    from .routes.swarm import reconcile_orphan_runs
+    await reconcile_orphan_runs()
+    await db.reconcile_orchestrator_runs()
     # bring the swarm's model server up with the app (no-op when already
     # running; never blocks startup)
     from .model_loader import ensure_model_loader

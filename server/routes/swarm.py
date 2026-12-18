@@ -10,12 +10,15 @@ stdout reads never block the FastAPI event loop, and the process is
 terminated if the client disconnects mid-stream.
 """
 import asyncio
+import hashlib
 import json
 import os
 import shutil
 import sys
 import tempfile
+import time
 import urllib.request
+from pathlib import Path
 from typing import AsyncIterator, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException
@@ -38,11 +41,20 @@ QWEN_MAIN = "qwen/qwen3.8-27b"
 DEVSTRAL = "mistralai/devstral-small-2-2512"
 QWEN_HEAVY = "qwen3-coder-next"
 GPT_REASONING = "gpt-oss-20b"
+CODESTRAL = "codestral"
 
 # Named starting points for the per-role controls below. They live in Syrudas
 # rather than the external swarm so its config.json remains the fallback for
 # CLI runs and custom individual picks can still override any preset.
 SWARM_PROFILES = [
+    {
+        "id": "forge",
+        "name": "Forge (Codestral + Coder-Next)",
+        "description": "Codestral writes every role; Qwen3-Coder-Next steps in as debugger and as the coder escalation when a fix stalls. The fixer is 61 GB and loads on demand, so stop other large models if memory is tight.",
+        "agent_models": {**{agent: CODESTRAL for agent in SWARM_AGENTS},
+                         "debugger": QWEN_HEAVY},
+        "coder_models": [CODESTRAL, QWEN_HEAVY],
+    },
     {
         "id": "everyday",
         "name": "Everyday",
@@ -184,6 +196,11 @@ def _fetch_model_ids(base_url: str) -> List[str]:
     models = []
     for item in payload.get("data", []):
         model_id = item.get("id")
+        # The local loader reports per-model state; a backend that failed to boot
+        # (e.g. a 120B model that OOMs every time) can never serve a request, so
+        # offering it is a trap. Plain OpenAI endpoints omit "state" entirely.
+        if item.get("state") == "failed":
+            continue
         if (model_id and not model_id.startswith("text-embedding-")
                 and "nomic-embed" not in model_id):
             models.append(model_id)
@@ -230,15 +247,303 @@ class _ActiveRun:
     run - events keep landing in the database and the run can be
     re-attached or stopped via the /runs endpoints."""
 
-    def __init__(self, proc: asyncio.subprocess.Process) -> None:
+    def __init__(self, proc: Optional[asyncio.subprocess.Process],
+                 workspace: str = "") -> None:
         self.proc = proc
+        self.workspace = workspace
         self.subscribers: list[asyncio.Queue] = []
         self.stopping = False
+        self.timed_out = False
         self.success: Optional[bool] = None
         self.duration_s: Optional[float] = None
+        self.stderr_lines: List[str] = []
+        # The CLI reports its own failure reason as a JSON run_end event on
+        # stdout; stderr is often empty, so keep that reason for the summary.
+        self.last_error: str = ""
 
 
 ACTIVE_RUNS: Dict[str, _ActiveRun] = {}
+
+# Workspaces claimed by a /chat request that passed the check but has not
+# registered its run yet. The check and the registration straddle two awaits
+# (create_subprocess_exec and the INSERT), so without this reserve two
+# simultaneous POSTs both pass and two runs fight over one build lock.
+STARTING_RUNS: Dict[str, str] = {}
+
+# Wall-clock budget for one run. The CLI has no deadline of its own; runs have
+# been observed at 2785 s and 3228 s. Override with SYRUDAS_SWARM_MAX_SECONDS.
+DEFAULT_MAX_SECONDS = 3600.0
+
+
+def _max_seconds() -> float:
+    try:
+        return float(os.environ.get("SYRUDAS_SWARM_MAX_SECONDS",
+                                    DEFAULT_MAX_SECONDS))
+    except (TypeError, ValueError):
+        return DEFAULT_MAX_SECONDS
+
+
+def _norm_workspace(path: str) -> str:
+    return os.path.normcase(os.path.abspath(path)) if path else ""
+
+
+def _pid_alive(pid) -> bool:
+    """True when a process with this PID exists (Windows needs the API call)."""
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    if os.name != "nt":
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+    import ctypes
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    STILL_ACTIVE = 259
+    kernel32 = ctypes.windll.kernel32
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        return False
+    try:
+        code = ctypes.c_ulong()
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+            return False
+        return code.value == STILL_ACTIVE
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _locks_dir() -> Path:
+    from ..config import DATA_DIR
+    return Path(DATA_DIR) / "swarm_locks"
+
+
+async def _process_is_swarm_cli(pid: int, workspace: Optional[str] = None) -> bool:
+    """Best-effort identity check before killing a lockfile PID."""
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if os.name == "nt":
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "powershell.exe", "-NoProfile", "-Command",
+                f"(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine",
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+            out, _ = await asyncio.wait_for(proc.communicate(), 12)
+            cmd = (out or b"").decode("utf-8", "replace")
+        except Exception:
+            return False
+    else:
+        try:
+            cmd = Path(f"/proc/{pid}/cmdline").read_bytes().decode("utf-8", "replace")
+        except OSError:
+            return False
+    if "main.py" not in cmd or "--json-events" not in cmd:
+        return False
+    if workspace:
+        a = workspace.replace("\\", "/").lower()
+        b = cmd.replace("\\", "/").lower()
+        if a not in b:
+            return False
+    return True
+
+
+async def _kill_pid_tree(pid: int) -> bool:
+    try:
+        if os.name == "nt":
+            killer = await asyncio.create_subprocess_exec(
+                "taskkill", "/PID", str(pid), "/T", "/F",
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL)
+            await asyncio.wait_for(killer.wait(), 15)
+        else:
+            os.kill(pid, 15)
+        return True
+    except Exception:
+        return False
+
+
+async def reconcile_orphan_runs() -> dict:
+    """At startup, stop codex-agent children left by a dead app process and
+    fail any swarm_runs row that can no longer have a consumer."""
+    from .. import db
+
+    killed = 0
+    kept = 0
+    try:
+        locks = list(_locks_dir().glob("*.json"))
+    except OSError:
+        locks = []
+    for path in locks:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            try:
+                path.unlink()
+            except OSError:
+                pass
+            continue
+        pid = data.get("pid")
+        if _pid_alive(pid) and await _process_is_swarm_cli(pid, data.get("workspace")):
+            if await _kill_pid_tree(pid):
+                await asyncio.sleep(0.5)
+            if _pid_alive(pid):
+                # It is still alive; keep the lock so the workspace cannot be
+                # double-booked, and let the user stop it from the sidebar.
+                kept += 1
+                continue
+            killed += 1
+        try:
+            path.unlink()
+        except OSError:
+            pass
+    suffix = " (orphan process stopped)" if killed else ""
+    if kept:
+        suffix += f" ({kept} orphan process(es) still alive; lock kept)"
+    marked = await db.reconcile_running_swarm_runs(
+        "app restarted while run was active" + suffix)
+    return {"killed": killed, "locks_kept": kept, "marked": marked}
+
+
+def _lock_file(workspace: str) -> Path:
+    key = hashlib.sha1(_norm_workspace(workspace).encode("utf-8")).hexdigest()[:16]
+    return _locks_dir() / (key + ".json")
+
+
+def _write_lock(workspace: str, run_id: str, pid: int) -> None:
+    """Record who owns this workspace so an app crash cannot lose the lock."""
+    try:
+        _locks_dir().mkdir(parents=True, exist_ok=True)
+        target = _lock_file(workspace)
+        tmp = target.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"run_id": run_id, "pid": int(pid),
+                                   "workspace": workspace,
+                                   "started": time.time()}), encoding="utf-8")
+        os.replace(tmp, target)
+    except OSError:
+        pass
+
+
+def _clear_lock(workspace: str, run_id: str) -> None:
+    try:
+        p = _lock_file(workspace)
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if data.get("run_id") == run_id:
+            p.unlink()
+    except (OSError, ValueError):
+        pass
+
+
+def _lock_conflict(workspace: str) -> Optional[str]:
+    """A live lock left behind by a previous app process (crash/restart), if any."""
+    p = _lock_file(workspace)
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if _pid_alive(data.get("pid")):
+        return data.get("run_id") or "unknown"
+    try:
+        p.unlink()          # stale: the process that owned it is gone
+    except OSError:
+        pass
+    return None
+
+
+def _orphan_pid(run_id: str) -> Optional[int]:
+    try:
+        for p in _locks_dir().glob("*.json"):
+            try:
+                data = json.loads(p.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if data.get("run_id") == run_id and _pid_alive(data.get("pid")):
+                return int(data["pid"])
+    except OSError:
+        pass
+    return None
+
+
+def _active_run_in_workspace(workspace: str) -> Optional[str]:
+    target = _norm_workspace(workspace)
+    if target in STARTING_RUNS:
+        return STARTING_RUNS[target]
+    for run_id, run in ACTIVE_RUNS.items():
+        if run.workspace and _norm_workspace(run.workspace) == target:
+            return run_id
+    # After a crash/restart the in-memory map is empty while the CLI child may
+    # still be alive; its lock file is the source of truth then.
+    return _lock_conflict(workspace)
+
+
+async def _terminate_tree(proc: Optional[asyncio.subprocess.Process],
+                          grace: float = 5.0) -> None:
+    """Stop the CLI and everything it spawned.
+
+    proc.terminate() on Windows is TerminateProcess on the direct child only:
+    the Unreal editor or Blender process it launched keeps running and holds
+    the build lock, so the next run wedges. Terminate, wait, then kill the tree.
+    """
+    if proc is None or proc.returncode is not None:
+        return
+    try:
+        proc.terminate()
+    except (ProcessLookupError, OSError):
+        return
+    try:
+        await asyncio.wait_for(proc.wait(), grace)
+        return
+    except asyncio.TimeoutError:
+        pass
+    if os.name == "nt":
+        try:
+            killer = await asyncio.create_subprocess_exec(
+                "taskkill", "/PID", str(proc.pid), "/T", "/F",
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL)
+            await killer.wait()
+        except OSError:
+            pass
+    else:
+        try:
+            proc.kill()
+        except (ProcessLookupError, OSError):
+            pass
+    try:
+        await asyncio.wait_for(proc.wait(), 5.0)
+    except asyncio.TimeoutError:
+        pass
+
+
+def _error_summary(run: _ActiveRun, status: str, exit_code: Optional[int]) -> str:
+    """One line that says why the run failed - what the sidebar can show."""
+    if status in ("success", "stopped"):
+        return ""
+    if run.timed_out:
+        return "run exceeded the %.0f s wall-clock budget and was stopped" % _max_seconds()
+    if run.last_error:
+        # The CLI's own verdict beats a guess from a bare exit code: it wrote
+        # the reason to stdout and left stderr empty ("exited 1 with no stderr
+        # output" is true but useless in the sidebar).
+        return run.last_error[:300]
+    needles = ("error", "traceback", "failed", "exception", "denied")
+    for line in reversed(run.stderr_lines):
+        low = line.lower()
+        if any(n in low for n in needles):
+            return line[:300]
+    if run.stderr_lines:
+        return run.stderr_lines[-1][:300]
+    if exit_code not in (None, 0):
+        # Windows reports an uncaught Python exception as -1 / 4294967295.
+        if exit_code in (-1, 4294967295):
+            return "python exception (exit -1) - see the run log for the traceback"
+        return "swarm CLI exited %s with no stderr output" % exit_code
+    return ""
 
 
 async def _consume_run(run_id: str, proc: asyncio.subprocess.Process,
@@ -254,6 +559,9 @@ async def _consume_run(run_id: str, proc: asyncio.subprocess.Process,
             text = line.decode("utf-8", "replace").rstrip()
             if not text:
                 return
+            run.stderr_lines.append(text)
+            if len(run.stderr_lines) > 200:
+                del run.stderr_lines[:100]
             # stderr is not JSON from the CLI; wrap it so the stream stays
             # parseable and early failures show up in the UI
             line = (json.dumps({"type": "swarm_stderr", "line": text}) + "\n").encode()
@@ -267,6 +575,9 @@ async def _consume_run(run_id: str, proc: asyncio.subprocess.Process,
             run.success = ok is True or ok in ("success", "ok")
             d = ev.get("duration_s", ev.get("duration", ev.get("elapsed")))
             run.duration_s = float(d) if isinstance(d, (int, float)) else None
+            err = ev.get("error")
+            if isinstance(err, str) and err.strip():
+                run.last_error = err.strip()
         await db.append_swarm_event(run_id, text if text.endswith("\n") else text + "\n")
         broadcast(line)
 
@@ -281,11 +592,21 @@ async def _consume_run(run_id: str, proc: asyncio.subprocess.Process,
         pumps = [pump(proc.stdout, False)]  # type: ignore[arg-type]
         if proc.stderr is not None:
             pumps.append(pump(proc.stderr, True))
-        await asyncio.gather(*pumps)
+        try:
+            await asyncio.wait_for(asyncio.gather(*pumps), timeout=_max_seconds())
+        except asyncio.TimeoutError:
+            run.timed_out = True
+            await _terminate_tree(proc)
         await proc.wait()
     finally:
-        status = "stopped" if run.stopping else ("success" if run.success else "failed")
-        await db.finish_swarm_run(run_id, status, run.duration_s)
+        if run.timed_out:
+            status = "timeout"
+        elif run.stopping:
+            status = "stopped"
+        else:
+            status = "success" if run.success else "failed"
+        summary = _error_summary(run, status, proc.returncode)
+        await db.finish_swarm_run(run_id, status, run.duration_s, summary)
         if run_config:
             try:
                 os.unlink(run_config)
@@ -293,10 +614,17 @@ async def _consume_run(run_id: str, proc: asyncio.subprocess.Process,
                 pass
         broadcast(None)  # close every subscriber's stream
         ACTIVE_RUNS.pop(run_id, None)
+        _clear_lock(run.workspace, run_id)
 
 
-@router.post("/chat")
-async def swarm_chat(req: SwarmChatRequest):
+async def start_swarm_run(message: str, workspace: Optional[str] = None,
+                          agent_models: Optional[Dict[str, str]] = None,
+                          coder_models: Optional[List[str]] = None):
+    """Spawn one codex-agent run and return (row, active_run).
+
+    Shared by the streaming /chat endpoint and the top-level orchestrator.
+    Raises HTTPException for an unavailable CLI or a busy workspace.
+    """
     from .. import db
 
     path = _swarm_path()
@@ -306,39 +634,68 @@ async def swarm_chat(req: SwarmChatRequest):
             f"Swarm CLI not found at {path!r} (set SYRUDAS_SWARM_PATH to a "
             "directory containing main.py)")
 
-    workspace = req.workspace or os.path.expanduser("~")
-    cmd = [*_python_cmd(), "main.py", req.message, "--workspace", workspace, "--json-events"]
-    # Per-agent model picks travel via a temp --config file layered over the
-    # swarm's own config.json; deleted once the subprocess exits.
-    run_config: Optional[str] = None
-    if req.agent_models or req.coder_models:
-        run_config = _write_run_config(path, req.agent_models or {},
-                                       req.coder_models)
-        cmd += ["--config", run_config]
-
+    workspace = workspace or os.path.expanduser("~")
+    # One run per workspace: two runs fight over the same Unreal build lock and
+    # the second one wedges silently until someone kills it by hand.
+    conflict = _active_run_in_workspace(workspace)
+    if conflict:
+        raise HTTPException(
+            409,
+            f"A swarm run is already active in this workspace ({conflict}). "
+            "Stop it or wait for it to finish before starting another.")
+    # Reserve the workspace before the first await. The check above and the
+    # registration below straddle create_subprocess_exec and the INSERT, so two
+    # simultaneous POSTs would both pass without this claim.
+    key = _norm_workspace(workspace)
+    STARTING_RUNS[key] = "a run that is still starting"
     try:
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            cwd=path,
-            env=_swarm_env(),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-    except Exception as exc:
-        if run_config:
-            try:
-                os.unlink(run_config)
-            except OSError:
-                pass
-        raise HTTPException(500, f"Failed to spawn swarm CLI: {exc}")
+        cmd = [*_python_cmd(), "main.py", message, "--workspace", workspace, "--json-events"]
+        # Per-agent model picks travel via a temp --config file layered over the
+        # swarm's own config.json; deleted once the subprocess exits.
+        run_config: Optional[str] = None
+        if agent_models or coder_models:
+            run_config = _write_run_config(path, agent_models or {},
+                                           coder_models)
+            cmd += ["--config", run_config]
 
-    # The run is a first-class, persisted object from this moment on - it
-    # appears in the sidebar while still running and survives navigation.
-    title = " ".join(req.message.split())[:60] or "Swarm run"
-    row = await db.create_swarm_run(title, req.message, workspace)
-    run = _ActiveRun(proc)
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                cwd=path,
+                env=_swarm_env(),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+        except Exception as exc:
+            if run_config:
+                try:
+                    os.unlink(run_config)
+                except OSError:
+                    pass
+            raise HTTPException(500, f"Failed to spawn swarm CLI: {exc}")
+
+        # The run is a first-class, persisted object from this moment on - it
+        # appears in the sidebar while still running and survives navigation.
+        title = " ".join(message.split())[:60] or "Swarm run"
+        row = await db.create_swarm_run(title, message, workspace)
+    except BaseException:
+        # Nothing registered the run, so release the workspace for the next try.
+        STARTING_RUNS.pop(key, None)
+        raise
+    run = _ActiveRun(proc, workspace)
     ACTIVE_RUNS[row["id"]] = run
+    _write_lock(workspace, row["id"], proc.pid)
+    # Register first, then drop the reservation: _active_run_in_workspace falls
+    # through to ACTIVE_RUNS once the key is gone, so there is no unguarded gap.
+    STARTING_RUNS.pop(key, None)
     asyncio.create_task(_consume_run(row["id"], proc, run_config, run))
+    return row, run
+
+
+@router.post("/chat")
+async def swarm_chat(req: SwarmChatRequest):
+    row, run = await start_swarm_run(req.message, req.workspace,
+                                     req.agent_models, req.coder_models)
 
     async def stream() -> AsyncIterator[bytes]:
         queue: asyncio.Queue = asyncio.Queue()
@@ -378,11 +735,42 @@ async def get_run(run_id: str):
 
 @router.post("/runs/{run_id}/stop")
 async def stop_run(run_id: str):
+    from .. import db
     run = ACTIVE_RUNS.get(run_id)
     if not run:
-        raise HTTPException(404, "Run is not active")
+        # Orphan from before an app restart: only the lock file knows it.
+        pid = _orphan_pid(run_id)
+        if not pid:
+            raise HTTPException(404, "Run is not active")
+        if os.name == "nt":
+            try:
+                k = await asyncio.create_subprocess_exec(
+                    "taskkill", "/PID", str(pid), "/T", "/F",
+                    stdout=asyncio.subprocess.DEVNULL,
+                    stderr=asyncio.subprocess.DEVNULL)
+                await k.wait()
+            except OSError:
+                pass
+        else:
+            try:
+                os.kill(pid, 15)
+            except OSError:
+                pass
+        try:
+            for p in _locks_dir().glob("*.json"):
+                try:
+                    data = json.loads(p.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue
+                if data.get("run_id") == run_id:
+                    p.unlink()
+        except OSError:
+            pass
+        await db.finish_swarm_run(run_id, "stopped", None,
+                                  "stopped after app restart")
+        return {"ok": True, "orphan": True}
     run.stopping = True
-    run.proc.terminate()
+    await _terminate_tree(run.proc)
     return {"ok": True}
 
 

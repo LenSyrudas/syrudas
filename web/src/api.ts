@@ -574,8 +574,10 @@ export interface SwarmRunSummary {
   title: string
   task: string
   workspace: string
-  status: 'running' | 'success' | 'failed' | 'stopped'
+  status: 'running' | 'success' | 'failed' | 'stopped' | 'timeout'
   duration_s: number | null
+  /** one-line reason a failed run failed; empty on success */
+  error_summary?: string
   created_at: string
   updated_at: string
 }
@@ -595,6 +597,119 @@ export const swarmStopRun = (id: string) =>
 
 export const swarmDeleteRun = (id: string) =>
   fetch(`/api/swarm/runs/${id}`, { method: 'DELETE' }).then((r) => json<{ ok: boolean }>(r))
+
+// --- top-level orchestrator ---
+
+export interface OrchestratorTask {
+  id: string
+  title: string
+  workspace: string
+  profile_id: string
+  task?: string
+  original_task?: string
+  depends_on?: string[]
+  status: 'pending' | 'running' | 'success' | 'failed' | 'skipped' | 'stopped'
+  run_id?: string | null
+  attempts: number
+  error?: string
+}
+
+export interface OrchestratorPlan {
+  summary: string
+  planned: boolean
+  profile_id: string
+  profile_name: string
+  workspace: string
+  max_runs: number
+  planner_model: string
+  tasks: OrchestratorTask[]
+}
+
+export interface OrchestratorSession {
+  id: string
+  goal: string
+  workspace: string
+  profile_id: string
+  status: 'running' | 'success' | 'failed' | 'stopped'
+  error: string
+  plan: {
+    summary?: string
+    max_runs?: number
+    tasks?: OrchestratorTask[]
+    [key: string]: unknown
+  }
+  current_run_id: string | null
+  run_ids: string[]
+  attempts: number
+  created_at: string
+  updated_at: string
+}
+
+export const orchestratorStart = (
+  goal: string,
+  workspace?: string,
+  profileId?: string,
+  maxRuns = 2,
+  agentModels?: Record<string, string>,
+  coderModels?: string[],
+  decompose = true,
+  plannerModel?: string,
+  planOverride?: { summary?: string; tasks: OrchestratorTask[] },
+  maxTotalRuns = 6,
+  maxSeconds = 3600,
+) =>
+  fetch('/api/orchestrator/start', {
+    method: 'POST',
+    headers: jsonHeaders,
+    body: JSON.stringify({
+      goal,
+      workspace,
+      profile_id: profileId && profileId !== 'custom' ? profileId : undefined,
+      max_runs: maxRuns,
+      agent_models:
+        agentModels && Object.keys(agentModels).length ? agentModels : undefined,
+      coder_models: coderModels && coderModels.length ? coderModels : undefined,
+      decompose,
+      planner_model: plannerModel,
+      plan: planOverride,
+      max_total_runs: maxTotalRuns,
+      max_seconds: maxSeconds,
+    }),
+  }).then((r) => json<OrchestratorSession>(r))
+
+export const orchestratorPlan = (
+  goal: string,
+  workspace?: string,
+  profileId?: string,
+  maxRuns = 2,
+  agentModels?: Record<string, string>,
+  coderModels?: string[],
+  plannerModel?: string,
+) =>
+  fetch('/api/orchestrator/plan', {
+    method: 'POST',
+    headers: jsonHeaders,
+    body: JSON.stringify({
+      goal,
+      workspace,
+      profile_id: profileId && profileId !== 'custom' ? profileId : undefined,
+      max_runs: maxRuns,
+      agent_models:
+        agentModels && Object.keys(agentModels).length ? agentModels : undefined,
+      coder_models: coderModels && coderModels.length ? coderModels : undefined,
+      planner_model: plannerModel,
+    }),
+  }).then((r) => json<OrchestratorPlan>(r))
+
+export const orchestratorRuns = () =>
+  fetch('/api/orchestrator/runs').then((r) => json<OrchestratorSession[]>(r))
+
+export const orchestratorRun = (id: string) =>
+  fetch(`/api/orchestrator/runs/${id}`).then((r) => json<OrchestratorSession>(r))
+
+export const orchestratorStop = (id: string) =>
+  fetch(`/api/orchestrator/runs/${id}/stop`, { method: 'POST' })
+    .then((r) => json<{ ok: boolean; session: OrchestratorSession }>(r))
 
 // --- chat streaming ---
 

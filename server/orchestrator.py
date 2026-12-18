@@ -1,0 +1,774 @@
+"""Top-level run orchestrator for Syrudas.
+
+codex-agent already plans and reviews *inside* one run. This layer sits above
+it: it owns a goal, can ask the local planner model to split that goal into
+tasks, starts normal swarm runs (parallel across distinct workspaces, serialized
+when a task needs an exclusive model), watches them, and asks again. It retries
+failed runs with the failure summary until the goal succeeds or the attempt
+budget is spent. Every child is an ordinary swarm_runs row, so it shows up in
+the sidebar and keeps its own event log.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import re
+import time
+from typing import Optional
+
+import httpx
+from fastapi import HTTPException
+
+from . import db
+from .config import DEFAULT_WORKSPACE
+from .routes.swarm import (
+    SWARM_PROFILES,
+    _active_run_in_workspace,
+    start_swarm_run,
+    stop_run,
+)
+
+log = logging.getLogger(__name__)
+
+MAX_RUNS_LIMIT = 5
+MAX_PLAN_TASKS = 6
+_PLANNER_MODEL = "codestral"
+# Profiles that load a model spanning both GPUs (qwen3-coder-next) must not
+# overlap another planned run, even in a different workspace.
+_EXCLUSIVE_MODELS = {"qwen3-coder-next"}
+_TASKS: dict[str, asyncio.Task] = {}
+_STOPPING: set[str] = set()
+
+
+def _uses_exclusive(task: dict) -> bool:
+    used = set((task.get("agent_models") or {}).values())
+    used.update(task.get("coder_models") or [])
+    return bool(used & _EXCLUSIVE_MODELS)
+
+
+def _profiles() -> list[dict]:
+    return list(SWARM_PROFILES)
+
+
+def choose_profile(goal: str, profile_id: Optional[str] = None) -> dict:
+    """Pick an existing profile; a simple keyword fallback when none is given."""
+    profiles = _profiles()
+    if profile_id:
+        for profile in profiles:
+            if profile["id"] == profile_id:
+                return profile
+        raise HTTPException(404, f"Unknown swarm profile: {profile_id}")
+    text = (goal or "").lower()
+    preferred = "forge"
+    if any(word in text for word in ("heavy", "large", "full repo", "whole repo")):
+        preferred = "heavy-coding"
+    elif any(word in text for word in ("reason", "architecture", "design", "plan")):
+        preferred = "reasoning"
+    for profile in profiles:
+        if profile["id"] == preferred:
+            return profile
+    return profiles[0]
+
+
+def _extract_json(text: str):
+    """Pull the first JSON object out of an LLM reply (code fences allowed)."""
+    if not text:
+        return None
+    text = text.strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*", "", text)
+        text = re.sub(r"\s*```$", "", text)
+    start = text.find("{")
+    end = text.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        return json.loads(text[start:end + 1])
+    except (TypeError, ValueError):
+        return None
+
+
+def _parse_plan(content: str, base_workspace: str, profiles: list[dict],
+                default_profile: dict) -> Optional[dict]:
+    """Validate a planner reply into task dicts.
+
+    Unknown profiles and non-existent workspaces fall back to the defaults;
+    dependencies may only point at earlier tasks so the plan is acyclic.
+    """
+    data = _extract_json(content)
+    if not isinstance(data, dict):
+        return None
+    raw_tasks = data.get("tasks")
+    if not isinstance(raw_tasks, list):
+        return None
+    by_profile = {p["id"]: p for p in profiles}
+    if profiles:
+        # Every task that names an unknown profile gets this one, so it has to
+        # come from the offered list - the goal-keyword pick may be a profile
+        # the caller filtered out because the loader cannot serve it.
+        default_profile = _served_default(default_profile, profiles)
+    tasks: list[dict] = []
+    id_map: dict[str, str] = {}
+    for raw in raw_tasks[:MAX_PLAN_TASKS]:
+        if not isinstance(raw, dict):
+            continue
+        task_text = str(raw.get("task") or raw.get("prompt")
+                        or raw.get("description") or "").strip()
+        if not task_text:
+            continue
+        workspace = str(raw.get("workspace") or base_workspace).strip()
+        if not os.path.isabs(workspace) or not os.path.isdir(workspace):
+            workspace = base_workspace
+        pid = str(raw.get("profile_id") or raw.get("profile") or "").strip()
+        profile = by_profile.get(pid, default_profile)
+        tid = f"t{len(tasks) + 1}"
+        deps: list[str] = []
+        raw_deps = raw.get("depends_on") or raw.get("deps") or []
+        if isinstance(raw_deps, (str, int)):
+            raw_deps = [raw_deps]
+        if isinstance(raw_deps, list):
+            for dep in raw_deps:
+                key = str(dep)
+                if key in id_map:
+                    deps.append(id_map[key])
+                elif isinstance(dep, int) and 0 <= dep < len(tasks):
+                    deps.append(tasks[dep]["id"])
+        tasks.append({
+            "id": tid,
+            "title": str(raw.get("title") or f"Task {len(tasks) + 1}")[:100],
+            "workspace": workspace,
+            "profile_id": profile["id"],
+            "task": task_text,
+            "original_task": task_text,
+            "depends_on": deps,
+            "status": "pending",
+            "run_id": None,
+            "attempts": 0,
+            "error": "",
+            "agent_models": profile.get("agent_models") or {},
+            "coder_models": profile.get("coder_models") or [],
+        })
+        raw_id = raw.get("id")
+        if raw_id is not None:
+            id_map[str(raw_id)] = tid
+        id_map[tid] = tid
+        title = str(raw.get("title") or "").strip()
+        if title:
+            id_map[title] = tid
+    if not tasks:
+        return None
+    return {"summary": str(data.get("summary") or "").strip()[:400],
+            "tasks": tasks}
+
+
+async def _loader_model_ids(port: int) -> set[str]:
+    """Model ids the loader can serve; empty on failure (caller keeps all)."""
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(10.0, connect=4.0)) as client:
+            resp = await client.get(f"http://127.0.0.1:{port}/v1/models")
+            resp.raise_for_status()
+            data = resp.json()
+        return {str(m.get("id")) for m in data.get("data") or [] if m.get("id")}
+    except Exception:
+        return set()
+
+
+def _profile_models(profile: dict) -> set[str]:
+    used = set((profile.get("agent_models") or {}).values())
+    used.update(profile.get("coder_models") or [])
+    return used
+
+
+async def _available_profile(profile: dict, profiles: list[dict]) -> dict:
+    """Never fall back to a profile whose model the live loader cannot serve."""
+    try:
+        from .model_loader import _loader_dir, _loader_port
+        model_ids = await _loader_model_ids(_loader_port(_loader_dir()))
+    except Exception:
+        return profile
+    if not model_ids:
+        return profile
+    if _profile_models(profile) <= model_ids:
+        return profile
+    for candidate in profiles:
+        if candidate["id"] == "forge" and _profile_models(candidate) <= model_ids:
+            return candidate
+    for candidate in profiles:
+        if _profile_models(candidate) and _profile_models(candidate) <= model_ids:
+            return candidate
+    return profile
+
+
+def _served_default(default_profile: dict, profiles: list[dict]) -> dict:
+    """The profile a task may fall back to. _parse_plan gives it to every task
+    that names an unknown profile, so it must come from the served list; the
+    goal-keyword pick can be a profile the loader was just proven not to serve."""
+    ids = {p["id"] for p in profiles}
+    if default_profile["id"] in ids:
+        return default_profile
+    return next((p for p in profiles if p["id"] == "forge"), profiles[0])
+
+
+async def plan_tasks(goal: str, base_workspace: str, profiles: list[dict],
+                     default_profile: dict, model: Optional[str] = None
+                     ) -> Optional[dict]:
+    """Ask the local loader model for a small task plan. None = fall back."""
+    model = (model or os.environ.get("SYRUDAS_ORCHESTRATOR_MODEL")
+             or _PLANNER_MODEL)
+    try:
+        from .model_loader import _loader_dir, _loader_port
+        port = _loader_port(_loader_dir())
+    except Exception:
+        return None
+    # Never route a planned task to a profile whose model the loader cannot
+    # serve (e.g. qwen3.8 is disabled in the live config, so Everyday would 503).
+    model_ids = await _loader_model_ids(port)
+    if model_ids:
+        usable = []
+        for profile in profiles:
+            used = set((profile.get("agent_models") or {}).values())
+            used.update(profile.get("coder_models") or [])
+            if used and used <= model_ids:
+                usable.append(profile)
+        if usable:
+            profiles = usable
+    profile_lines = "\n".join(
+        f"- {p['id']}: {p['name']} — {p.get('description', '')}"
+        for p in profiles)
+    system = (
+        "You are the planning layer of a local coding orchestrator. "
+        "Decompose the user's goal into independent codex-agent tasks when "
+        "that is genuinely useful; otherwise return one task.\n"
+        "Return ONLY JSON with this shape:\n"
+        '{"summary": "one line", "tasks": [{"id": "t1", "title": "short", '
+        '"workspace": "absolute existing directory", "profile_id": "forge", '
+        '"task": "complete self-contained brief", "depends_on": []}]}\n'
+        "Rules: 1-4 tasks; each task is a standalone run, not a note; use the "
+        "given workspace unless the goal explicitly names another existing "
+        "directory; independent tasks in different workspaces may run in "
+        "parallel; tasks in the same workspace run sequentially; depends_on "
+        "may only name earlier task ids; prefer one task if unsure.\n"
+        f"Available profiles:\n{profile_lines}"
+    )
+    user = json.dumps({
+        "goal": goal,
+        "workspace": base_workspace,
+        "profile_ids": [p["id"] for p in profiles],
+    }, ensure_ascii=False)
+    payload = {
+        "model": model,
+        "messages": [{"role": "system", "content": system},
+                     {"role": "user", "content": user}],
+        "temperature": 0.2,
+        "max_tokens": 600,
+        "stream": False,
+    }
+    content = ""
+    for attempt in range(2):
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=8.0)) as client:
+                resp = await client.post(
+                    f"http://127.0.0.1:{port}/v1/chat/completions", json=payload)
+                resp.raise_for_status()
+                data = resp.json()
+            content = (data.get("choices") or [{}])[0].get("message", {}).get("content", "")
+            break
+        except Exception as exc:
+            log.info("[orchestrator] planner call failed (%s); attempt %d",
+                     exc, attempt + 1)
+            if attempt == 0:
+                await asyncio.sleep(2)
+                continue
+            return None
+    return _parse_plan(content, base_workspace, profiles, default_profile)
+
+
+async def resolve_workspace(workspace: Optional[str]) -> str:
+    if workspace and workspace.strip():
+        return workspace.strip()
+    runs = await db.list_swarm_runs()
+    if runs and runs[0].get("workspace"):
+        return runs[0]["workspace"]
+    return str(DEFAULT_WORKSPACE)
+
+
+def _followup_message(goal: str, status: str, summary: str) -> str:
+    reason = " ".join((summary or "").split())[:1200]
+    return (
+        "A previous orchestrated attempt at this goal ended with status "
+        f"'{status}'.\nFailure summary: {reason or '(none recorded)'}\n"
+        "Continue the same goal in this workspace. Inspect the actual files "
+        "and logs, fix the root cause of that failure, and finish the task. "
+        f"Original goal: {goal}"
+    )
+
+
+async def _wait_for_run(session_id: str, run_id: str) -> str:
+    """Block until the child run leaves 'running', or the session is stopped."""
+    while True:
+        session = await db.get_orchestrator_run(session_id)
+        if session is None:
+            return "stopped"
+        if session["status"] in ("stopping", "stopped"):
+            return "stopped"
+        if session_id in _STOPPING:
+            return "stopped"
+        row = await db.get_swarm_run(run_id)
+        if row is None:
+            return "failed"
+        if row.get("status") != "running":
+            return str(row.get("status") or "failed")
+        await asyncio.sleep(3)
+
+
+async def _wait_for_workspace(workspace: str, session_id: str) -> bool:
+    """Wait until the workspace lock is free. False if the session stopped."""
+    while _active_run_in_workspace(workspace):
+        if session_id in _STOPPING:
+            return False
+        await asyncio.sleep(3)
+    return True
+
+
+async def _supervise(session_id: str, first_run_id: str) -> None:
+    try:
+        run_id = first_run_id
+        while True:
+            status = await _wait_for_run(session_id, run_id)
+            session = await db.get_orchestrator_run(session_id)
+            if session is None:
+                return
+            if status == "success":
+                await db.update_orchestrator_run(session_id, status="success",
+                                                 error="")
+                return
+            if status == "stopped" or session_id in _STOPPING:
+                await db.update_orchestrator_run(
+                    session_id, status="stopped", error="stopped by user")
+                return
+
+            attempts = int(session.get("attempts") or 0)
+            plan = session.get("plan") or {}
+            max_runs = int(plan.get("max_runs") or 2)
+            max_total = int(plan.get("max_total_runs") or 0)
+            max_seconds = float(plan.get("max_seconds") or 0)
+            started_at = float(plan.get("started_at") or time.time())
+            budget_reason = ""
+            if max_total and attempts >= max_total:
+                budget_reason = f"total run budget exceeded ({max_total})"
+            elif max_seconds and time.time() - started_at >= max_seconds:
+                budget_reason = f"orchestrator time budget exceeded ({int(max_seconds)}s)"
+            if attempts >= max_runs or budget_reason:
+                run_row = await db.get_swarm_run(run_id)
+                reason = budget_reason or (run_row or {}).get("error_summary") or f"run ended {status}"
+                await db.update_orchestrator_run(
+                    session_id, status="failed", error=reason)
+                return
+
+            if not await _wait_for_workspace(session["workspace"], session_id):
+                await db.update_orchestrator_run(
+                    session_id, status="stopped", error="stopped by user")
+                return
+            run_row = await db.get_swarm_run(run_id)
+            summary = (run_row or {}).get("error_summary") or ""
+            message = _followup_message(session["goal"], status, summary)
+            plan = session.get("plan") or {}
+            try:
+                row, _active = await start_swarm_run(
+                    message, session["workspace"],
+                    plan.get("agent_models") or None,
+                    plan.get("coder_models") or None)
+            except HTTPException as exc:
+                await db.update_orchestrator_run(
+                    session_id, status="failed",
+                    error=f"follow-up could not start: {exc.detail}")
+                return
+            run_ids = list(session.get("run_ids") or [])
+            run_ids.append(row["id"])
+            await db.update_orchestrator_run(
+                session_id, current_run_id=row["id"], run_ids=run_ids,
+                attempts=attempts + 1)
+            run_id = row["id"]
+            log.info("[orchestrator %s] attempt %d started run %s",
+                     session_id[:8], attempts + 1, run_id[:8])
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # a supervisor bug must not vanish silently
+        log.exception("[orchestrator %s] supervisor failed", session_id[:8])
+        try:
+            await db.update_orchestrator_run(
+                session_id, status="failed", error=f"orchestrator error: {exc}")
+        except Exception:
+            pass
+    finally:
+        _TASKS.pop(session_id, None)
+        _STOPPING.discard(session_id)
+
+
+async def _stop_plan_runs(plan: dict) -> None:
+    for task in plan.get("tasks") or []:
+        if task.get("status") == "running" and task.get("run_id"):
+            try:
+                await stop_run(task["run_id"])
+            except HTTPException:
+                pass
+
+
+def _single_task_plan(goal: str, workspace: str, profile: dict,
+                      use_agents: dict, use_coders: list[str]) -> dict:
+    return {"summary": "single task (planner unavailable or not used)",
+            "tasks": [{
+                "id": "t1", "title": " ".join(goal.split())[:80],
+                "workspace": workspace, "profile_id": profile["id"],
+                "task": goal, "original_task": goal, "depends_on": [],
+                "status": "pending", "run_id": None, "attempts": 0,
+                "error": "", "agent_models": use_agents,
+                "coder_models": use_coders,
+            }]}
+
+
+async def _plan_loop(session_id: str) -> None:
+    """Execute a task plan: parallel across workspaces, retries per task."""
+    try:
+        while True:
+            session = await db.get_orchestrator_run(session_id)
+            if session is None:
+                return
+            if session["status"] in ("stopping", "stopped") or session_id in _STOPPING:
+                await _stop_plan_runs(session.get("plan") or {})
+                await db.update_orchestrator_run(
+                    session_id, status="stopped",
+                    error=session.get("error") or "stopped by user")
+                return
+            plan = dict(session.get("plan") or {})
+            tasks = plan.get("tasks") or []
+            if not tasks:
+                await db.update_orchestrator_run(
+                    session_id, status="failed", error="plan has no tasks")
+                return
+            max_runs = int(plan.get("max_runs") or 2)
+            by_id = {t["id"]: t for t in tasks}
+            changed = False
+            max_seconds = float(plan.get("max_seconds") or 0)
+            started_at = float(plan.get("started_at") or time.time())
+            if max_seconds and time.time() - started_at >= max_seconds:
+                await _stop_plan_runs(plan)
+                await db.update_orchestrator_run(
+                    session_id, plan=plan, status="failed",
+                    error=f"orchestrator time budget exceeded ({int(max_seconds)}s)")
+                return
+            max_total = int(plan.get("max_total_runs") or 0)
+            if max_total and int(session.get("attempts") or 0) >= max_total:
+                for task in tasks:
+                    if task.get("status") == "pending":
+                        task["status"] = "skipped"
+                        task["error"] = "total run budget exhausted"
+                        changed = True
+
+            # A failed dependency blocks everything downstream of it.
+            for task in tasks:
+                if task.get("status") != "pending":
+                    continue
+                dep_states = [by_id[d].get("status") for d in task.get("depends_on") or []
+                              if d in by_id]
+                if any(s in ("failed", "skipped", "stopped") for s in dep_states):
+                    task["status"] = "skipped"
+                    task["error"] = "blocked by failed dependency"
+                    changed = True
+
+            # Start every ready task whose workspace is free. Distinct
+            # workspaces fan out; same-workspace tasks naturally queue.
+            running = [t for t in tasks if t.get("status") == "running"]
+            running_exclusive = any(_uses_exclusive(t) for t in running)
+            for task in tasks:
+                if task.get("status") != "pending":
+                    continue
+                deps = task.get("depends_on") or []
+                if any(by_id.get(d, {}).get("status") != "success" for d in deps):
+                    continue
+                workspace = task.get("workspace") or session["workspace"]
+                if _active_run_in_workspace(workspace):
+                    continue
+                if running_exclusive:
+                    continue
+                if _uses_exclusive(task) and running:
+                    continue
+                try:
+                    row, _active = await start_swarm_run(
+                        task.get("task") or task.get("original_task") or "",
+                        workspace, task.get("agent_models") or None,
+                        task.get("coder_models") or None)
+                except HTTPException as exc:
+                    if getattr(exc, "status_code", None) == 409:
+                        continue
+                    task["status"] = "failed"
+                    task["error"] = str(exc.detail)[:500]
+                    changed = True
+                    continue
+                task["status"] = "running"
+                task["run_id"] = row["id"]
+                task["attempts"] = int(task.get("attempts") or 0) + 1
+                task["error"] = ""
+                running.append(task)
+                if _uses_exclusive(task):
+                    running_exclusive = True
+                run_ids = list(session.get("run_ids") or [])
+                run_ids.append(row["id"])
+                session["run_ids"] = run_ids
+                session["attempts"] = int(session.get("attempts") or 0) + 1
+                session["current_run_id"] = row["id"]
+                changed = True
+                log.info("[orchestrator %s] task %s started run %s",
+                         session_id[:8], task["id"], row["id"][:8])
+
+            # Poll active child runs; retry a failed task within its budget.
+            for task in tasks:
+                if task.get("status") != "running":
+                    continue
+                run_id = task.get("run_id")
+                row = await db.get_swarm_run(run_id) if run_id else None
+                if row is None:
+                    task["status"] = "failed"
+                    task["error"] = "run row missing"
+                    changed = True
+                    continue
+                if row.get("status") == "running":
+                    continue
+                rstatus = str(row.get("status") or "failed")
+                if rstatus == "success":
+                    task["status"] = "success"
+                    task["error"] = ""
+                    changed = True
+                elif rstatus == "stopped":
+                    task["status"] = "stopped"
+                    task["error"] = row.get("error_summary") or "stopped"
+                    changed = True
+                else:
+                    summary = row.get("error_summary") or ""
+                    if int(task.get("attempts") or 0) < max_runs:
+                        original = task.get("original_task") or task.get("task") or ""
+                        task["task"] = _followup_message(original, rstatus, summary)
+                        task["status"] = "pending"
+                        task["run_id"] = None
+                        task["error"] = summary[:500]
+                        changed = True
+                    else:
+                        task["status"] = "failed"
+                        task["error"] = summary or f"run ended {rstatus}"
+                        changed = True
+
+            states = [t.get("status") for t in tasks]
+            if all(s == "success" for s in states):
+                await db.update_orchestrator_run(
+                    session_id, plan=plan,
+                    run_ids=session.get("run_ids") or [],
+                    attempts=int(session.get("attempts") or 0),
+                    current_run_id=session.get("current_run_id"),
+                    status="success", error="")
+                return
+            if not any(s in ("pending", "running") for s in states):
+                reason = next(
+                    (t.get("error") for t in tasks
+                     if t.get("status") in ("failed", "stopped", "skipped")),
+                    "task failed")
+                await db.update_orchestrator_run(
+                    session_id, plan=plan,
+                    run_ids=session.get("run_ids") or [],
+                    attempts=int(session.get("attempts") or 0),
+                    current_run_id=session.get("current_run_id"),
+                    status="failed", error=reason or "task failed")
+                return
+            if changed:
+                await db.update_orchestrator_run(
+                    session_id, plan=plan,
+                    run_ids=session.get("run_ids") or [],
+                    attempts=int(session.get("attempts") or 0),
+                    current_run_id=session.get("current_run_id"))
+            await asyncio.sleep(2)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        log.exception("[orchestrator %s] plan supervisor failed", session_id[:8])
+        try:
+            await db.update_orchestrator_run(
+                session_id, status="failed", error=f"orchestrator error: {exc}")
+        except Exception:
+            pass
+    finally:
+        _TASKS.pop(session_id, None)
+        _STOPPING.discard(session_id)
+
+
+async def preview(goal: str, workspace: Optional[str] = None,
+                  profile_id: Optional[str] = None, max_runs: int = 2,
+                  agent_models: Optional[dict] = None,
+                  coder_models: Optional[list[str]] = None,
+                  planner_model: Optional[str] = None) -> dict:
+    """Return a task plan without starting any run (for UI preview/edit)."""
+    goal = (goal or "").strip()
+    if not goal:
+        raise HTTPException(400, "A goal is required")
+    max_runs = max(1, min(MAX_RUNS_LIMIT, int(max_runs or 2)))
+    profiles = _profiles()
+    profile = choose_profile(goal, profile_id)
+    workspace = await resolve_workspace(workspace)
+    planned = await plan_tasks(goal, workspace, profiles, profile, planner_model)
+    if planned is None:
+        if profile_id is None and agent_models is None and coder_models is None:
+            # Same rule as start(): only the goal-keyword pick is checked
+            # against the loader. An explicit pick is honored, so the preview
+            # must not claim a profile the run will not actually use.
+            profile = await _available_profile(profile, profiles)
+        use_agents = dict(agent_models or {}) or (profile.get("agent_models") or {})
+        use_coders = list(coder_models or []) or list(profile.get("coder_models") or [])
+        tasks = _single_task_plan(goal, workspace, profile, use_agents, use_coders)["tasks"]
+        summary = "single task (planner unavailable or not used)"
+    else:
+        tasks = planned["tasks"]
+        summary = planned.get("summary", "")
+        use_agents = dict(agent_models or {}) or (profile.get("agent_models") or {})
+        use_coders = list(coder_models or []) or list(profile.get("coder_models") or [])
+    return {
+        "summary": summary,
+        "planned": planned is not None,
+        "profile_id": profile["id"],
+        "profile_name": profile["name"],
+        "workspace": workspace,
+        "max_runs": max_runs,
+        "planner_model": planner_model or os.environ.get("SYRUDAS_ORCHESTRATOR_MODEL") or _PLANNER_MODEL,
+        "agent_models": use_agents,
+        "coder_models": use_coders,
+        "tasks": tasks,
+    }
+
+
+async def start(goal: str, workspace: Optional[str] = None,
+                profile_id: Optional[str] = None, max_runs: int = 2,
+                agent_models: Optional[dict] = None,
+                coder_models: Optional[list[str]] = None,
+                decompose: bool = False,
+                planner_model: Optional[str] = None,
+                plan_override: Optional[dict] = None,
+                max_total_runs: int = 6,
+                max_seconds: int = 3600) -> dict:
+    """Create an orchestration session and start its first child run.
+
+    decompose=False keeps the single-run supervisor; decompose=True asks the
+    local loader model for a task plan and fans independent tasks out across
+    their workspaces. plan_override skips planning and runs an approved plan.
+    A planner failure falls back to one task.
+    """
+    goal = (goal or "").strip()
+    if not goal:
+        raise HTTPException(400, "A goal is required")
+    max_runs = max(1, min(MAX_RUNS_LIMIT, int(max_runs or 2)))
+    max_total_runs = max(1, min(20, int(max_total_runs or 6)))
+    max_seconds = max(0, int(max_seconds or 0))
+    profile = choose_profile(goal, profile_id)
+    workspace = await resolve_workspace(workspace)
+    profiles = _profiles()
+    if profile_id is None and agent_models is None and coder_models is None:
+        # The goal-keyword pick can name a profile the live loader cannot
+        # serve ("design"/"plan" -> reasoning, whose coder is qwen3.8). The
+        # single-run path has no planner to filter that, so the child's first
+        # model call would 503. An explicit profile or model pick is the
+        # caller's choice and is left alone.
+        profile = await _available_profile(profile, profiles)
+    use_agents = dict(agent_models or {}) or (profile.get("agent_models") or {})
+    use_coders = list(coder_models or []) or list(profile.get("coder_models") or [])
+
+    if decompose:
+        planned = None
+        if plan_override:
+            planned = _parse_plan(json.dumps(plan_override), workspace,
+                                  profiles, profile)
+            if planned is not None:
+                planned["summary"] = str(plan_override.get("summary")
+                                         or planned.get("summary") or "")
+        elif not plan_override:
+            planned = await plan_tasks(goal, workspace, profiles, profile,
+                                       planner_model)
+        if planned is None:
+            profile = await _available_profile(profile, profiles)
+            if not agent_models:
+                use_agents = profile.get("agent_models") or {}
+            if not coder_models:
+                use_coders = profile.get("coder_models") or []
+        plan = {
+            "profile_id": profile["id"],
+            "profile_name": profile["name"],
+            "task": goal,
+            "workspace": workspace,
+            "max_runs": max_runs,
+            "max_total_runs": max_total_runs,
+            "max_seconds": max_seconds,
+            "started_at": time.time(),
+            "strategy": "approved-plan" if plan_override else "llm-decompose",
+            "planner_model": planner_model or os.environ.get(
+                "SYRUDAS_ORCHESTRATOR_MODEL") or _PLANNER_MODEL,
+            "summary": (planned or {}).get("summary", ""),
+            "agent_models": use_agents,
+            "coder_models": use_coders,
+            "tasks": (planned or {}).get("tasks") or _single_task_plan(
+                goal, workspace, profile, use_agents, use_coders)["tasks"],
+        }
+        session = await db.create_orchestrator_run(goal, workspace, profile["id"], plan)
+        _TASKS[session["id"]] = asyncio.create_task(_plan_loop(session["id"]))
+        # Give the loop a moment to start the first child run so callers get a
+        # run_id immediately; the UI also polls the session either way.
+        for _ in range(20):
+            await asyncio.sleep(0.1)
+            current = await db.get_orchestrator_run(session["id"])
+            if current and current.get("current_run_id"):
+                return current
+            if current and current["status"] != "running":
+                return current
+        return await db.get_orchestrator_run(session["id"]) or session
+
+    plan = {
+        "profile_id": profile["id"],
+        "profile_name": profile["name"],
+        "task": goal,
+        "workspace": workspace,
+        "max_runs": max_runs,
+        "max_total_runs": max_total_runs,
+        "max_seconds": max_seconds,
+        "started_at": time.time(),
+        "strategy": "retry-failed-run-with-summary",
+        "agent_models": use_agents,
+        "coder_models": use_coders,
+    }
+    session = await db.create_orchestrator_run(goal, workspace, profile["id"], plan)
+    try:
+        row, _active = await start_swarm_run(
+            goal, workspace, use_agents, use_coders)
+    except HTTPException as exc:
+        await db.update_orchestrator_run(
+            session["id"], status="failed", error=f"first run could not start: {exc.detail}")
+        raise
+    await db.update_orchestrator_run(
+        session["id"], current_run_id=row["id"], run_ids=[row["id"]], attempts=1)
+    _TASKS[session["id"]] = asyncio.create_task(
+        _supervise(session["id"], row["id"]))
+    return await db.get_orchestrator_run(session["id"]) or session
+
+
+async def stop(session_id: str) -> dict:
+    session = await db.get_orchestrator_run(session_id)
+    if session is None:
+        raise HTTPException(404, "Unknown orchestrator session")
+    _STOPPING.add(session_id)
+    plan = session.get("plan") or {}
+    if plan.get("tasks"):
+        await _stop_plan_runs(plan)
+    run_id = session.get("current_run_id")
+    if run_id:
+        try:
+            await stop_run(run_id)
+        except HTTPException:
+            pass
+    await db.update_orchestrator_run(
+        session_id, status="stopped", error="stopped by user")
+    return await db.get_orchestrator_run(session_id) or session

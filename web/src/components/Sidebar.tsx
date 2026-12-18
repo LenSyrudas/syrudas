@@ -223,11 +223,17 @@ export default function Sidebar({
                   }
                 }}
               >
-                <span className="conv-title" title={r.title}>
+                <span className="conv-title" title={r.error_summary || r.title}>
                   🐝 <span className={`swarm-run-glyph ${r.status}`}>
-                    {r.status === 'running' ? '●' : r.status === 'success' ? '✓' : r.status === 'failed' ? '✗' : '■'}
+                    {r.status === 'running' ? '●'
+                      : r.status === 'success' ? '✓'
+                      : r.status === 'failed' ? '✗'
+                      : r.status === 'timeout' ? '⏱' : '■'}
                   </span>{' '}
                   {r.title}
+                  {r.error_summary && r.status !== 'success' && r.status !== 'stopped' && (
+                    <span className="conv-error-sub">{r.error_summary}</span>
+                  )}
                 </span>
                 <button
                   className="icon-btn conv-delete"
