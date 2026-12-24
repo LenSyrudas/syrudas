@@ -101,8 +101,62 @@ export default function Sidebar({
     : (swarmRuns ?? [])
   const shownOrch = q
     ? (orchestratorRuns ?? []).filter((s) =>
-        s.goal.toLowerCase().includes(q) || s.workspace.toLowerCase().includes(q))
+        s.goal.toLowerCase().includes(q)
+        || s.workspace.toLowerCase().includes(q)
+        || (s.run_ids || []).some((id) =>
+          (swarmRuns ?? []).some((r) => r.id === id && r.title.toLowerCase().includes(q))))
     : (orchestratorRuns ?? [])
+  const shownRunIds = new Set(shownRuns.map((r) => r.id))
+  const runsById = new Map((swarmRuns ?? []).map((r) => [r.id, r]))
+  const childRunIds = new Set((orchestratorRuns ?? []).flatMap((s) => s.run_ids || []))
+  const standaloneRuns = shownRuns.filter((r) => !childRunIds.has(r.id))
+
+  function renderSwarmRun(r: SwarmRunSummary, child = false) {
+    return (
+      <div
+        key={r.id}
+        className={`conv-item ${child ? 'conv-child' : ''} ${r.id === activeSwarmRunId && swarmActive ? 'active' : ''}`}
+        role="button"
+        tabIndex={0}
+        aria-current={r.id === activeSwarmRunId && swarmActive}
+        onClick={() => onSelectSwarmRun?.(r.id)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault()
+            onSelectSwarmRun?.(r.id)
+          }
+        }}
+      >
+        <span className="conv-title" title={r.error_summary || r.title}>
+          🐝 <span className={`swarm-run-glyph ${r.status}`}>
+            {r.status === 'running' ? '●'
+              : r.status === 'success' ? '✓'
+              : r.status === 'failed' ? '✗'
+              : r.status === 'timeout' ? '⏱' : '■'}
+          </span>{' '}
+          {r.title}
+          {r.error_summary && r.status !== 'success' && r.status !== 'stopped' && (
+            <span className="conv-error-sub">{r.error_summary}</span>
+          )}
+        </span>
+        <button
+          className="icon-btn conv-delete"
+          title="Delete swarm run"
+          aria-label={`Delete swarm run ${r.title}`}
+          onClick={(e) => {
+            e.stopPropagation()
+            if (confirm(`Delete "${r.title}"?`)) {
+              swarmDeleteRun(r.id)
+                .then(() => onSwarmRunDeleted?.(r.id))
+                .catch((err) => alert(String(err)))
+            }
+          }}
+        >
+          ✕
+        </button>
+      </div>
+    )
+  }
 
   function startRename(c: Conversation) {
     cancelRef.current = false
@@ -221,98 +275,62 @@ export default function Sidebar({
         {shownOrch.length > 0 && (
           <>
             <div className="conv-section">Orchestrator sessions</div>
-            {shownOrch.map((s) => (
-              <div
-                key={s.id}
-                className={`conv-item ${s.id === activeOrchestratorId && swarmActive ? 'active' : ''}`}
-                role="button"
-                tabIndex={0}
-                aria-current={s.id === activeOrchestratorId && swarmActive}
-                onClick={() => onSelectOrchestratorRun?.(s.id)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault()
-                    onSelectOrchestratorRun?.(s.id)
-                  }
-                }}
-              >
-                <span className="conv-title" title={s.error || `${s.goal} — ${s.workspace}`}>
-                  🎯 <span className={`swarm-run-glyph ${s.status}`}>
-                    {s.status === 'running' ? '●'
-                      : s.status === 'success' ? '✓'
-                      : s.status === 'failed' ? '✗' : '■'}
-                  </span>{' '}
-                  {s.goal}
-                  {s.error && s.status !== 'success' && s.status !== 'stopped' && (
-                    <span className="conv-error-sub">{s.error}</span>
-                  )}
-                </span>
-                <button
-                  className="icon-btn conv-delete"
-                  title="Delete orchestrator session"
-                  aria-label={`Delete orchestrator session ${s.goal}`}
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    if (confirm(`Delete orchestrator session "${s.goal}"?`)) {
-                      orchestratorDelete(s.id)
-                        .then(() => onOrchestratorRunDeleted?.(s.id))
-                        .catch((err) => alert(String(err)))
-                    }
-                  }}
-                >
-                  ✕
-                </button>
-              </div>
-            ))}
+            {shownOrch.map((s) => {
+              const children = (s.run_ids || [])
+                .map((id) => runsById.get(id))
+                .filter((r): r is SwarmRunSummary => Boolean(r) && shownRunIds.has(r!.id))
+              return (
+                <div key={s.id}>
+                  <div
+                    className={`conv-item ${s.id === activeOrchestratorId && swarmActive ? 'active' : ''}`}
+                    role="button"
+                    tabIndex={0}
+                    aria-current={s.id === activeOrchestratorId && swarmActive}
+                    onClick={() => onSelectOrchestratorRun?.(s.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault()
+                        onSelectOrchestratorRun?.(s.id)
+                      }
+                    }}
+                  >
+                    <span className="conv-title" title={s.error || `${s.goal} — ${s.workspace}`}>
+                      🎯 <span className={`swarm-run-glyph ${s.status}`}>
+                        {s.status === 'running' ? '●'
+                          : s.status === 'success' ? '✓'
+                          : s.status === 'failed' ? '✗' : '■'}
+                      </span>{' '}
+                      {s.goal}
+                      {s.error && s.status !== 'success' && s.status !== 'stopped' && (
+                        <span className="conv-error-sub">{s.error}</span>
+                      )}
+                    </span>
+                    <button
+                      className="icon-btn conv-delete"
+                      title="Delete orchestrator session"
+                      aria-label={`Delete orchestrator session ${s.goal}`}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        if (confirm(`Delete orchestrator session "${s.goal}"?`)) {
+                          orchestratorDelete(s.id)
+                            .then(() => onOrchestratorRunDeleted?.(s.id))
+                            .catch((err) => alert(String(err)))
+                        }
+                      }}
+                    >
+                      ✕
+                    </button>
+                  </div>
+                  {children.map((r) => renderSwarmRun(r, true))}
+                </div>
+              )
+            })}
           </>
         )}
-        {shownRuns.length > 0 && (
+        {standaloneRuns.length > 0 && (
           <>
             <div className="conv-section">Swarm runs</div>
-            {shownRuns.map((r) => (
-              <div
-                key={r.id}
-                className={`conv-item ${r.id === activeSwarmRunId && swarmActive ? 'active' : ''}`}
-                role="button"
-                tabIndex={0}
-                aria-current={r.id === activeSwarmRunId && swarmActive}
-                onClick={() => onSelectSwarmRun?.(r.id)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault()
-                    onSelectSwarmRun?.(r.id)
-                  }
-                }}
-              >
-                <span className="conv-title" title={r.error_summary || r.title}>
-                  🐝 <span className={`swarm-run-glyph ${r.status}`}>
-                    {r.status === 'running' ? '●'
-                      : r.status === 'success' ? '✓'
-                      : r.status === 'failed' ? '✗'
-                      : r.status === 'timeout' ? '⏱' : '■'}
-                  </span>{' '}
-                  {r.title}
-                  {r.error_summary && r.status !== 'success' && r.status !== 'stopped' && (
-                    <span className="conv-error-sub">{r.error_summary}</span>
-                  )}
-                </span>
-                <button
-                  className="icon-btn conv-delete"
-                  title="Delete swarm run"
-                  aria-label={`Delete swarm run ${r.title}`}
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    if (confirm(`Delete "${r.title}"?`)) {
-                      swarmDeleteRun(r.id)
-                        .then(() => onSwarmRunDeleted?.(r.id))
-                        .catch((err) => alert(String(err)))
-                    }
-                  }}
-                >
-                  ✕
-                </button>
-              </div>
-            ))}
+            {standaloneRuns.map((r) => renderSwarmRun(r))}
           </>
         )}
       </nav>

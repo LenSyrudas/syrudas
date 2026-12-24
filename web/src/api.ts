@@ -605,6 +605,13 @@ export const swarmPickFolder = (initial?: string) =>
     body: JSON.stringify({ initial: initial || undefined }),
   }).then((r) => json<{ path: string | null }>(r))
 
+export const swarmOpenFolder = (path: string) =>
+  fetch('/api/swarm/open-folder', {
+    method: 'POST',
+    headers: jsonHeaders,
+    body: JSON.stringify({ path }),
+  }).then((r) => json<{ ok: boolean }>(r))
+
 // --- top-level orchestrator ---
 
 export interface OrchestratorTask {
@@ -756,12 +763,44 @@ export const orchestratorDelete = (id: string) =>
   fetch(`/api/orchestrator/runs/${id}`, { method: 'DELETE' })
     .then((r) => json<{ ok: boolean }>(r))
 
+export const orchestratorRetry = (id: string) =>
+  fetch(`/api/orchestrator/runs/${id}/retry`, { method: 'POST' })
+    .then((r) => json<OrchestratorSession>(r))
+
+export interface OrchestratorMemory {
+  workspace: string
+  project_md: string
+  sessions: {
+    id: string
+    goal: string
+    status: string
+    attempts: number
+    tasks_done: number
+    tasks_total: number
+    updated_at: string
+  }[]
+}
+
+export const orchestratorMemory = (project?: string, workspace?: string) => {
+  const params = new URLSearchParams()
+  if (project) params.set('project', project)
+  if (workspace) params.set('workspace', workspace)
+  return fetch(`/api/orchestrator/memory?${params.toString()}`)
+    .then((r) => json<OrchestratorMemory>(r))
+}
+
 export const orchestratorResolve = (project?: string, workspace?: string) => {
   const params = new URLSearchParams()
   if (project) params.set('project', project)
   if (workspace) params.set('workspace', workspace)
   return fetch(`/api/orchestrator/resolve?${params.toString()}`)
-    .then((r) => json<{ workspace: string; exists: boolean; is_new: boolean }>(r))
+    .then((r) => json<{
+      workspace: string
+      exists: boolean
+      is_new: boolean
+      entries: number
+      is_empty: boolean
+    }>(r))
 }
 
 // --- chat streaming ---

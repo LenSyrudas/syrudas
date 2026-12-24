@@ -27,8 +27,49 @@ def test_preview_project_workspace_does_not_create_folder(tmp_path, monkeypatch)
     monkeypatch.setattr(orchestrator, "DATA_DIR", tmp_path)
     info = orchestrator.preview_project_workspace("My App")
     expected = (tmp_path / "projects" / "My-App").resolve()
-    assert info == {"workspace": str(expected), "exists": False, "is_new": True}
+    assert info == {"workspace": str(expected), "exists": False, "is_new": True,
+                    "entries": 0, "is_empty": False}
     assert not expected.exists()
+
+
+def test_retry_requeues_failed_tasks(monkeypatch):
+    store = {"o1": {
+        "id": "o1", "goal": "g", "workspace": "W", "profile_id": "forge",
+        "status": "failed", "error": "bad", "attempts": 2, "run_ids": ["r1"],
+        "plan": {"max_runs": 2, "tasks": [
+            {"id": "t1", "title": "done", "status": "success", "attempts": 1,
+             "run_id": "r1", "task": "done"},
+            {"id": "t2", "title": "failed", "status": "failed", "attempts": 2,
+             "run_id": "r2", "task": "followup", "original_task": "orig",
+             "error": "boom"},
+        ]},
+    }}
+
+    async def get(sid):
+        return store.get(sid)
+
+    async def update(sid, **fields):
+        store[sid].update(fields)
+
+    async def fake_loop(sid):
+        return None
+
+    async def fake_sleep(_):
+        return None
+
+    monkeypatch.setattr(orchestrator.db, "get_orchestrator_run", get)
+    monkeypatch.setattr(orchestrator.db, "update_orchestrator_run", update)
+    monkeypatch.setattr(orchestrator, "_plan_loop", fake_loop)
+    monkeypatch.setattr(orchestrator.asyncio, "sleep", fake_sleep)
+    asyncio.run(orchestrator.retry("o1"))
+    orchestrator._TASKS.pop("o1", None)
+    tasks = store["o1"]["plan"]["tasks"]
+    assert tasks[0]["status"] == "success"
+    assert tasks[1]["status"] == "pending"
+    assert tasks[1]["task"] == "orig"
+    assert tasks[1]["error"] == ""
+    assert store["o1"]["status"] == "running"
+    assert store["o1"]["attempts"] == 0
 
 
 def test_launch_requires_project_and_starts_decomposed_plan(tmp_path, monkeypatch):

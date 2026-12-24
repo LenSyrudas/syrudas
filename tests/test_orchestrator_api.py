@@ -77,12 +77,42 @@ def test_preview_route_returns_plan(monkeypatch):
 
 def test_resolve_route_previews_project_folder(monkeypatch):
     monkeypatch.setattr(orchestrator, "preview_project_workspace", lambda project, workspace=None: {
-        "workspace": "D:/projects/demo", "exists": False, "is_new": True})
+        "workspace": "D:/projects/demo", "exists": False, "is_new": True,
+        "entries": 0, "is_empty": False})
     client = TestClient(app, base_url="http://localhost")
     resp = client.get("/api/orchestrator/resolve", params={"project": "demo"})
     assert resp.status_code == 200
     assert resp.json() == {
-        "workspace": "D:/projects/demo", "exists": False, "is_new": True}
+        "workspace": "D:/projects/demo", "exists": False, "is_new": True,
+        "entries": 0, "is_empty": False}
+
+
+def test_memory_route(monkeypatch):
+    async def fake_memory(project=None, workspace=None):
+        return {"workspace": "D:/projects/demo",
+                "project_md": "# Project\nremembered",
+                "sessions": [{"id": "o1", "goal": "g", "status": "success",
+                              "attempts": 1, "tasks_done": 1, "tasks_total": 1,
+                              "updated_at": "now"}]}
+
+    monkeypatch.setattr(orchestrator, "memory", fake_memory)
+    client = TestClient(app, base_url="http://localhost")
+    resp = client.get("/api/orchestrator/memory", params={"project": "demo"})
+    assert resp.status_code == 200
+    assert resp.json()["project_md"] == "# Project\nremembered"
+
+
+def test_retry_route(monkeypatch):
+    async def fake_retry(sid):
+        return {"id": sid, "status": "running", "attempts": 0,
+                "current_run_id": "r3", "run_ids": ["r1", "r3"],
+                "plan": {"max_runs": 2}}
+
+    monkeypatch.setattr(orchestrator, "retry", fake_retry)
+    client = TestClient(app, base_url="http://localhost")
+    resp = client.post("/api/orchestrator/runs/o1/retry")
+    assert resp.status_code == 200
+    assert resp.json()["current_run_id"] == "r3"
 
 
 def test_pick_folder_route(monkeypatch):
@@ -94,6 +124,13 @@ def test_pick_folder_route(monkeypatch):
     resp = client.post("/api/swarm/pick-folder", json={"initial": "D:/projects"})
     assert resp.status_code == 200
     assert resp.json()["path"] == "D:/projects/demo"
+
+
+def test_open_folder_missing_is_404(tmp_path):
+    client = TestClient(app, base_url="http://localhost")
+    resp = client.post("/api/swarm/open-folder",
+                       json={"path": str(tmp_path / "missing")})
+    assert resp.status_code == 404
 
 
 def test_delete_session_route(monkeypatch):

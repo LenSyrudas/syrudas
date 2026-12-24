@@ -117,6 +117,15 @@ function App() {
   useEffect(() => {
     refreshSwarmData()
   }, [refreshSwarmData])
+  // Keep sidebar statuses fresh while a run/orchestrator is active even when
+  // the user is on another view.
+  const hasActiveRuns = swarmRunList.some((r) => r.status === 'running')
+    || orchestratorList.some((s) => s.status === 'running')
+  useEffect(() => {
+    if (!hasActiveRuns) return
+    const timer = window.setInterval(refreshSwarmData, 4000)
+    return () => window.clearInterval(timer)
+  }, [hasActiveRuns, refreshSwarmData])
 
   useEffect(() => {
     localStorage.setItem('syrudas.view', view)

@@ -56,6 +56,13 @@ async def resolve(project: Optional[str] = None, workspace: Optional[str] = None
     return orchestrator.preview_project_workspace(project, workspace)
 
 
+@router.get("/memory")
+async def project_memory(project: Optional[str] = None,
+                         workspace: Optional[str] = None):
+    """Return the project's remembered notes and prior sessions."""
+    return await orchestrator.memory(project, workspace)
+
+
 @router.post("/plan")
 async def plan(req: OrchestratorPlan):
     """Dry-run: return the task plan without starting a run."""
@@ -105,6 +112,12 @@ async def get_run(session_id: str):
 async def stop_run(session_id: str):
     session = await orchestrator.stop(session_id)
     return {"ok": True, "session": session}
+
+
+@router.post("/runs/{session_id}/retry")
+async def retry_run(session_id: str):
+    session = await orchestrator.retry(session_id)
+    return session
 
 
 @router.delete("/runs/{session_id}")

@@ -103,6 +103,10 @@ class PickFolderRequest(BaseModel):
     initial: Optional[str] = None
 
 
+class OpenFolderRequest(BaseModel):
+    path: str
+
+
 def _choose_folder(initial: Optional[str] = None) -> Optional[str]:
     """Open a native folder picker (pywebview in the app, tkinter in dev)."""
     start = (initial or "").strip()
@@ -146,6 +150,26 @@ def _choose_folder(initial: Optional[str] = None) -> Optional[str]:
 def pick_folder(req: PickFolderRequest):
     """Open the OS folder picker and return the chosen path (or null if cancelled)."""
     return {"path": _choose_folder(req.initial)}
+
+
+@router.post("/open-folder")
+def open_folder(req: OpenFolderRequest):
+    """Open an existing project folder in the OS file manager."""
+    target = Path(req.path).expanduser()
+    if not target.is_dir():
+        raise HTTPException(404, "Folder does not exist")
+    try:
+        if os.name == "nt":
+            os.startfile(str(target))  # type: ignore[attr-defined]
+        elif sys.platform == "darwin":
+            import subprocess
+            subprocess.Popen(["open", str(target)])
+        else:
+            import subprocess
+            subprocess.Popen(["xdg-open", str(target)])
+    except Exception as exc:
+        raise HTTPException(500, f"Could not open folder: {exc}")
+    return {"ok": True}
 
 
 def _swarm_path() -> str:

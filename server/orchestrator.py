@@ -238,6 +238,8 @@ async def plan_tasks(goal: str, base_workspace: str, profiles: list[dict],
     profile_lines = "\n".join(
         f"- {p['id']}: {p['name']} — {p.get('description', '')}"
         for p in profiles)
+    memory_text = _project_memory_text(base_workspace)
+    prior_sessions = await _prior_sessions(base_workspace)
     system = (
         "You are the planning layer of a local coding orchestrator. "
         "Decompose the user's goal into independent codex-agent tasks when "
@@ -250,13 +252,18 @@ async def plan_tasks(goal: str, base_workspace: str, profiles: list[dict],
         "given workspace unless the goal explicitly names another existing "
         "directory; independent tasks in different workspaces may run in "
         "parallel; tasks in the same workspace run sequentially; depends_on "
-        "may only name earlier task ids; prefer one task if unsure.\n"
+        "may only name earlier task ids; prefer one task if unsure. "
+        "If project_memory or prior_sessions are provided, build on them: "
+        "do not redo work already completed, respect recorded decisions and "
+        "gotchas, and avoid repeating approaches that failed before.\n"
         f"Available profiles:\n{profile_lines}"
     )
     user = json.dumps({
         "goal": goal,
         "workspace": base_workspace,
         "profile_ids": [p["id"] for p in profiles],
+        "project_memory": memory_text,
+        "prior_sessions": prior_sessions,
     }, ensure_ascii=False)
     payload = {
         "model": model,
@@ -324,9 +331,70 @@ def preview_project_workspace(project: Optional[str],
     """Return the resolved project folder and whether it already exists."""
     target = _project_target(project, workspace)
     if target is None:
-        return {"workspace": "", "exists": False, "is_new": False}
+        return {"workspace": "", "exists": False, "is_new": False,
+                "entries": 0, "is_empty": False}
     exists = target.is_dir()
-    return {"workspace": str(target), "exists": exists, "is_new": not exists}
+    entries = 0
+    if exists:
+        try:
+            with os.scandir(target) as it:
+                entries = sum(1 for _ in it)
+        except OSError:
+            entries = 0
+    return {"workspace": str(target), "exists": exists, "is_new": not exists,
+            "entries": entries, "is_empty": exists and entries == 0}
+
+
+def _same_workspace(a: str, b: str) -> bool:
+    try:
+        return (os.path.normcase(os.path.abspath(a))
+                == os.path.normcase(os.path.abspath(b)))
+    except Exception:
+        return a == b
+
+
+def _project_memory_text(workspace: str, max_chars: int = 5000) -> str:
+    """Read the workspace's PROJECT.md — the swarm's cross-run memory."""
+    try:
+        text = (Path(workspace) / "PROJECT.md").read_text(
+            encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    return text.strip()[:max_chars]
+
+
+async def _prior_sessions(workspace: str, limit: int = 5) -> list[dict]:
+    out: list[dict] = []
+    try:
+        sessions = await db.list_orchestrator_runs()
+    except Exception:
+        return out
+    for s in sessions:
+        if not _same_workspace(str(s.get("workspace") or ""), workspace):
+            continue
+        plan = s.get("plan") or {}
+        tasks = plan.get("tasks") or []
+        done = sum(1 for t in tasks if t.get("status") == "success")
+        out.append({
+            "id": s.get("id"), "goal": s.get("goal", ""),
+            "status": s.get("status", ""), "attempts": s.get("attempts", 0),
+            "tasks_done": done, "tasks_total": len(tasks),
+            "updated_at": s.get("updated_at", ""),
+        })
+        if len(out) >= limit:
+            break
+    return out
+
+
+async def memory(project: Optional[str] = None,
+                 workspace: Optional[str] = None) -> dict:
+    """Return the project's remembered notes and prior sessions."""
+    info = preview_project_workspace(project, workspace)
+    ws = info["workspace"]
+    if not ws:
+        return {"workspace": "", "project_md": "", "sessions": []}
+    return {"workspace": ws, "project_md": _project_memory_text(ws),
+            "sessions": await _prior_sessions(ws)}
 
 
 def resolve_project_workspace(project: Optional[str],
@@ -822,6 +890,45 @@ async def start(goal: str, workspace: Optional[str] = None,
     _TASKS[session["id"]] = asyncio.create_task(
         _supervise(session["id"], row["id"]))
     return await db.get_orchestrator_run(session["id"]) or session
+
+
+async def retry(session_id: str) -> dict:
+    """Re-queue failed/skipped/pending tasks in an existing session."""
+    session = await db.get_orchestrator_run(session_id)
+    if session is None:
+        raise HTTPException(404, "Unknown orchestrator session")
+    if session.get("status") == "running":
+        raise HTTPException(409, "Orchestrator session is already running")
+    plan = dict(session.get("plan") or {})
+    tasks = [dict(t) for t in (plan.get("tasks") or [])]
+    retryable = [t for t in tasks
+                 if t.get("status") in ("failed", "skipped", "pending", "stopped")]
+    if not retryable:
+        raise HTTPException(400, "No failed tasks to retry")
+    for task in retryable:
+        task["status"] = "pending"
+        task["error"] = ""
+        task["run_id"] = None
+        task["attempts"] = 0
+        task["task"] = task.get("original_task") or task.get("task") or ""
+    plan["tasks"] = tasks
+    plan["started_at"] = time.time()
+    old = _TASKS.pop(session_id, None)
+    if old is not None and not old.done():
+        old.cancel()
+    _STOPPING.discard(session_id)
+    await db.update_orchestrator_run(
+        session_id, status="running", error="", plan=plan,
+        current_run_id=None, attempts=0)
+    _TASKS[session_id] = asyncio.create_task(_plan_loop(session_id))
+    for _ in range(20):
+        await asyncio.sleep(0.1)
+        current = await db.get_orchestrator_run(session_id)
+        if current and current.get("current_run_id"):
+            return current
+        if current and current["status"] != "running":
+            return current
+    return await db.get_orchestrator_run(session_id) or session
 
 
 async def stop(session_id: str) -> dict:

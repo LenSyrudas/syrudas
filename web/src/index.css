@@ -1697,9 +1697,98 @@ body {
   padding: 0;
 }
 
+.swarm-log-head {
+  flex-wrap: wrap;
+}
+
+.swarm-log-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.swarm-log-search {
+  width: 160px;
+  max-width: 220px;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
 .swarm-log-filters {
   display: flex;
   gap: 6px;
+}
+
+.swarm-error {
+  color: var(--danger);
+}
+
+.swarm-warn {
+  color: var(--warn);
+  opacity: 1;
+}
+
+.swarm-resolved-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.swarm-memory {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.swarm-memory summary {
+  cursor: pointer;
+  padding: 2px 0;
+}
+
+.swarm-memory-sessions {
+  margin: 6px 0;
+  padding-left: 18px;
+  line-height: 1.5;
+}
+
+.swarm-memory-md {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-family: monospace;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.swarm-session-details {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.swarm-session-details code {
+  font-family: monospace;
+  word-break: break-all;
+}
+
+.swarm-child-runs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.conv-child {
+  padding-left: 26px;
+  font-size: 12px;
 }
 
 .swarm-recent-projects {
