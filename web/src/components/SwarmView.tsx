@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { swarmChat, swarmModels, swarmRun, swarmStatus, swarmStopRun, orchestratorStart, orchestratorLaunch, orchestratorPlan, orchestratorRun, orchestratorStop, type SwarmProfile, type OrchestratorTask, type OrchestratorPlan } from '../api'
+import { swarmChat, swarmModels, swarmRun, swarmRuns, swarmStatus, swarmStopRun, orchestratorStart, orchestratorLaunch, orchestratorPlan, orchestratorRun, orchestratorRuns, orchestratorStop, type SwarmProfile, type OrchestratorTask, type OrchestratorPlan } from '../api'
 
 // One line of the swarm CLI's NDJSON stream. The swarm emits its own event
 // names; we only special-case the ones the UI renders distinctly and dim the
@@ -181,6 +181,7 @@ export default function SwarmView({
   const [stats, setStats] = useState<Stats>(EMPTY_STATS)
   const [message, setMessage] = useState('')
   const [project, setProject] = useState(() => localStorage.getItem('syrudas.project') ?? '')
+  const [recentProjects, setRecentProjects] = useState<string[]>([])
   const [workspace, setWorkspace] = useState('')
   const [running, setRunning] = useState(false)
   const [error, setError] = useState('')
@@ -273,6 +274,34 @@ export default function SwarmView({
         }
       })
       .catch(() => {})
+  }, [])
+
+  // Restore a running orchestrator session after a reload/navigation, and
+  // collect recent project folders for quick reuse.
+  useEffect(() => {
+    let cancelled = false
+    Promise.allSettled([orchestratorRuns(), swarmRuns()]).then(([orchRes, runRes]) => {
+      if (cancelled) return
+      const sessions = orchRes.status === 'fulfilled' ? orchRes.value : []
+      const runs = runRes.status === 'fulfilled' ? runRes.value : []
+      const projects = Array.from(new Set(
+        [...sessions.map((s) => s.workspace), ...runs.map((r) => r.workspace)]
+          .filter((w): w is string => Boolean(w && w.trim())),
+      )).slice(0, 6)
+      setRecentProjects(projects)
+      const active = sessions.find((s) => s.status === 'running')
+      if (active) {
+        const maxRuns = Number(active.plan?.max_runs ?? 2)
+        setOrchSessionId(active.id)
+        setOrchTasks(active.plan?.tasks ?? [])
+        setOrchNote(`Orchestrator active — attempt ${active.attempts}/${maxRuns}; failed runs are retried automatically.`)
+        if (active.current_run_id) onRunStarted?.(active.current_run_id)
+      }
+    }).catch(() => {})
+    return () => {
+      cancelled = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   // keep the newest event in view as the stream grows
@@ -621,11 +650,14 @@ export default function SwarmView({
         const s = await orchestratorRun(sid)
         if (cancelled) return
         const maxRuns = Number(s.plan?.max_runs ?? 2)
+        const tasks = s.plan?.tasks ?? []
+        const done = tasks.filter((t) => t.status === 'success').length
         setOrchNote(
           `Orchestrator ${s.status} — attempt ${s.attempts}/${maxRuns}` +
+            (tasks.length ? ` · ${done}/${tasks.length} tasks done` : '') +
             (s.error ? `: ${s.error}` : ''),
         )
-        setOrchTasks(s.plan?.tasks ?? [])
+        setOrchTasks(tasks)
         if (s.current_run_id) onRunStarted?.(s.current_run_id)
         onRunsChanged?.()
         if (s.status === 'running') {
@@ -703,13 +735,39 @@ export default function SwarmView({
             Project
             <input
               value={project}
+              list="swarm-recent-projects"
               placeholder="project folder path or name (e.g. D:/projects/cube-game or cube-game)"
               onChange={(e) => {
                 setProject(e.target.value)
                 localStorage.setItem('syrudas.project', e.target.value)
               }}
             />
+            <span className="swarm-field-hint">
+              Folder path, or a name created under the app's data/projects folder.
+            </span>
           </label>
+          <datalist id="swarm-recent-projects">
+            {recentProjects.map((p) => <option key={p} value={p} />)}
+          </datalist>
+          {recentProjects.length > 0 && (
+            <div className="swarm-recent-projects">
+              <span>Recent:</span>
+              {recentProjects.slice(0, 4).map((p) => (
+                <button
+                  key={p}
+                  type="button"
+                  className="chip"
+                  title={p}
+                  onClick={() => {
+                    setProject(p)
+                    localStorage.setItem('syrudas.project', p)
+                  }}
+                >
+                  {p.split(/[\\/]/).filter(Boolean).slice(-1)[0] || p}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         <div className="swarm-launch-goal">
@@ -807,14 +865,15 @@ export default function SwarmView({
             {orchTasks.map((t) => (
               <div
                 key={t.id}
+                className={t.run_id ? 'swarm-task-row clickable' : 'swarm-task-row'}
                 title={t.workspace}
                 onClick={() => { if (t.run_id) onRunStarted?.(t.run_id) }}
-                style={{ cursor: t.run_id ? 'pointer' : 'default' }}
               >
                 {t.status === 'success' ? '✓' : t.status === 'failed' ? '✗' : t.status === 'running' ? '●' : '○'}{' '}
                 {t.title}
                 {t.attempts > 1 ? ` (try ${t.attempts})` : ''}
                 {t.status === 'failed' && t.error ? ` — ${t.error}` : ''}
+                {t.run_id ? ' ↗' : ''}
               </div>
             ))}
           </div>
