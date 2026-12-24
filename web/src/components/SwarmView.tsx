@@ -697,6 +697,248 @@ export default function SwarmView({
         </div>
       )}
 
+      <section className="swarm-launch">
+        <div className="swarm-launch-row">
+          <label>
+            Project
+            <input
+              value={project}
+              placeholder="project folder path or name (e.g. D:/projects/cube-game or cube-game)"
+              onChange={(e) => {
+                setProject(e.target.value)
+                localStorage.setItem('syrudas.project', e.target.value)
+              }}
+            />
+          </label>
+        </div>
+
+        <div className="swarm-launch-goal">
+          <label>
+            Goal
+            <textarea
+              value={message}
+              placeholder={unavailable
+                ? 'Swarm unavailable — check SYRUDAS_SWARM_PATH'
+                : 'Describe the goal for this project…  (Enter to start, Shift+Enter for newline)'}
+              disabled={unavailable}
+              rows={Math.min(8, Math.max(2, message.split('\n').length))}
+              onChange={(e) => setMessage(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault()
+                  if (!planPreview) void orchestrate()
+                }
+              }}
+            />
+          </label>
+        </div>
+
+        <div className="swarm-launch-actions">
+          {running || orchSessionId ? (
+            <button className="btn btn-danger" onClick={stop}>
+              Stop
+            </button>
+          ) : (
+            <button
+              className="btn btn-primary"
+              disabled={!message.trim() || !project.trim() || unavailable || !!planPreview}
+              onClick={() => void orchestrate()}
+              title="Plan the goal and start the agent swarm in this project folder"
+            >
+              Start swarm
+            </button>
+          )}
+          {!running && !orchSessionId && !planPreview && (
+            <>
+              <button
+                className="btn"
+                disabled={!message.trim() || !project.trim() || unavailable || planBusy}
+                onClick={() => void previewPlan()}
+                title="Ask the planner for tasks, preview and edit them before starting"
+              >
+                Preview plan
+              </button>
+              <button
+                className="btn"
+                disabled={!message.trim() || unavailable || planBusy}
+                onClick={() => void send()}
+                title="Send one task straight to the swarm without the orchestrator"
+              >
+                Direct run
+              </button>
+            </>
+          )}
+          {error && <span className="form-error">⚠ {error}</span>}
+        </div>
+
+        {orchNote && <div className="swarm-note">{orchNote}</div>}
+
+        {planPreview ? (
+          <div className="swarm-plan-preview">
+            <div className="swarm-plan-title">Plan: {planPreview.summary}</div>
+            {planPreview.tasks.map((t) => (
+              <div key={t.id} className="swarm-plan-task">
+                <div>
+                  <strong>{t.title}</strong>{' '}
+                  <span style={{ opacity: 0.7 }}>{t.profile_id}{t.depends_on?.length ? ` · after ${t.depends_on.join(',')}` : ''}</span>
+                </div>
+                <input
+                  value={t.workspace}
+                  onChange={(e) => editPreviewTask(t.id, { workspace: e.target.value })}
+                />
+                <textarea
+                  value={t.task ?? t.original_task ?? ''}
+                  rows={2}
+                  onChange={(e) => editPreviewTask(t.id, { task: e.target.value })}
+                />
+              </div>
+            ))}
+            <div className="swarm-launch-actions">
+              <button className="btn btn-primary" disabled={planBusy} onClick={() => void approvePlan()}>
+                Approve &amp; run
+              </button>
+              <button className="btn" disabled={planBusy} onClick={() => { setPlanPreview(null); setOrchNote('') }}>
+                Cancel
+              </button>
+            </div>
+          </div>
+        ) : orchTasks.length > 0 && (
+          <div className="swarm-task-list">
+            {orchTasks.map((t) => (
+              <div
+                key={t.id}
+                title={t.workspace}
+                onClick={() => { if (t.run_id) onRunStarted?.(t.run_id) }}
+                style={{ cursor: t.run_id ? 'pointer' : 'default' }}
+              >
+                {t.status === 'success' ? '✓' : t.status === 'failed' ? '✗' : t.status === 'running' ? '●' : '○'}{' '}
+                {t.title}
+                {t.attempts > 1 ? ` (try ${t.attempts})` : ''}
+                {t.status === 'failed' && t.error ? ` — ${t.error}` : ''}
+              </div>
+            ))}
+          </div>
+        )}
+
+        <details className="swarm-advanced">
+          <summary>Advanced model settings</summary>
+          <div className="swarm-advanced-body">
+            <div className="swarm-workspace-row">
+              <label>
+                Workspace override (optional)
+                <input
+                  value={workspace}
+                  placeholder="leave blank to use the project folder"
+                  onChange={(e) => setWorkspace(e.target.value)}
+                />
+              </label>
+            </div>
+
+            <div className="swarm-advanced-row">
+              {agents.length > 0 && (
+                <label>
+                  Model profile
+                  <select value={profileId} onChange={(e) => selectProfile(e.target.value)}>
+                    {profileId === 'custom' && <option value="custom" disabled>Custom</option>}
+                    {profiles.map((profile) => (
+                      <option key={profile.id} value={profile.id}>{profile.name}</option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              <label>
+                Orchestrator planner
+                <select
+                  value={plannerModel}
+                  disabled={unavailable || planBusy}
+                  title="Model that splits your goal into tasks before the swarm starts"
+                  onChange={(e) => {
+                    setPlannerModel(e.target.value)
+                    localStorage.setItem('syrudas.plannerModel', e.target.value)
+                  }}
+                >
+                  {Array.from(new Set([plannerModel, ...models])).map((m) => (
+                    <option key={m} value={m}>{m}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            {agents.length > 0 && (
+              <div className="swarm-profile-description">
+                {selectedProfile?.description ?? 'Individual role overrides are active.'}
+              </div>
+            )}
+
+            {agents.length > 0 && (
+              <details className="swarm-subadvanced">
+                <summary>Per-agent models &amp; coder team</summary>
+                <div className="swarm-models">
+                  {agents.filter((a) => a !== 'coder').map((agent) => (
+                    <label key={agent}>
+                      {agent === 'planner' ? 'Swarm planner' : (AGENT_LABELS[agent] ?? agent)}
+                      <select
+                        value={agentModels[agent] ?? ''}
+                        title={agent === 'planner'
+                          ? "Model the swarm's PlannerAgent uses inside each run"
+                          : undefined}
+                        onChange={(e) => {
+                          markCustom()
+                          const next = { ...agentModels, [agent]: e.target.value }
+                          if (!e.target.value) delete next[agent]
+                          setAgentModels(next)
+                          localStorage.setItem('syrudas.swarmAgentModels', JSON.stringify(next))
+                        }}
+                      >
+                        <option value="">
+                          default{defaults[agent] ? ` (${defaults[agent]})` : ''}
+                        </option>
+                        {models.map((m) => (
+                          <option key={m} value={m}>
+                            {m}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  ))}
+                  <div className="swarm-coder-team">
+                    <span className="swarm-coder-team-label">
+                      Coder team ({coderModels.length || 1}) — takes turns per task,
+                      escalates on failure
+                    </span>
+                    <div className="swarm-coder-team-picks">
+                      {models.map((m) => {
+                        const active = coderModels.includes(m)
+                        return (
+                          <button
+                            key={m}
+                            type="button"
+                            className={active ? 'chip chip-active' : 'chip'}
+                            onClick={() => {
+                              markCustom()
+                              const next = active
+                                ? coderModels.filter((v) => v !== m)
+                                : [...coderModels, m]
+                              setCoderModels(next)
+                              localStorage.setItem(
+                                'syrudas.swarmCoderModels',
+                                JSON.stringify(next),
+                              )
+                            }}
+                          >
+                            {m}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                </div>
+              </details>
+            )}
+          </div>
+        </details>
+      </section>
+
+      <div className="swarm-section-head">Agent activity</div>
       <div className="swarm-cards">
         {shownAgents.map((a) => {
           const info = agentInfos[a] ?? { state: 'idle' as AgentState, detail: '' }
@@ -734,7 +976,7 @@ export default function SwarmView({
 
       <div className="swarm-list" ref={listRef}>
         {rows.length === 0 && !running && (
-          <div className="muted swarm-empty">No run selected — send a task below, or pick a past run in the sidebar.</div>
+          <div className="muted swarm-empty">No run selected — start a project above, or pick a past run in the sidebar.</div>
         )}
         {rows.map((r) => (
           <div key={r.id} className={rowClass(r.kind)}>
@@ -746,233 +988,6 @@ export default function SwarmView({
           </div>
         ))}
         {running && <div className="swarm-row swarm-dim">streaming…</div>}
-      </div>
-
-      {error && <div className="form-error">⚠ {error}</div>}
-
-      <div className="swarm-workspace-row">
-        <label>
-          Project
-          <input
-            value={project}
-            placeholder="project folder path or name (e.g. D:/projects/cube-game or cube-game)"
-            onChange={(e) => {
-              setProject(e.target.value)
-              localStorage.setItem('syrudas.project', e.target.value)
-            }}
-          />
-        </label>
-      </div>
-
-      <details className="swarm-advanced">
-        <summary>Model settings &amp; workspace override</summary>
-        <div className="swarm-workspace-row">
-          <label>
-            Workspace override (optional)
-            <input
-              value={workspace}
-              placeholder="leave blank to use the project folder"
-              onChange={(e) => setWorkspace(e.target.value)}
-            />
-          </label>
-        </div>
-
-        {agents.length > 0 && (
-          <div className="swarm-models">
-            <div className="swarm-profile">
-              <label>
-                Model profile
-                <select value={profileId} onChange={(e) => selectProfile(e.target.value)}>
-                  {profileId === 'custom' && <option value="custom" disabled>Custom</option>}
-                  {profiles.map((profile) => (
-                    <option key={profile.id} value={profile.id}>{profile.name}</option>
-                  ))}
-                </select>
-              </label>
-              <span className="swarm-profile-description">
-                {selectedProfile?.description ?? 'Individual role overrides are active.'}
-              </span>
-            </div>
-            {agents.filter((a) => a !== 'coder').map((agent) => (
-              <label key={agent}>
-                {agent === 'planner' ? 'Swarm planner' : (AGENT_LABELS[agent] ?? agent)}
-                <select
-                  value={agentModels[agent] ?? ''}
-                  title={agent === 'planner'
-                    ? "Model the swarm's PlannerAgent uses inside each run"
-                    : undefined}
-                  onChange={(e) => {
-                    markCustom()
-                    const next = { ...agentModels, [agent]: e.target.value }
-                    if (!e.target.value) delete next[agent]
-                    setAgentModels(next)
-                    localStorage.setItem('syrudas.swarmAgentModels', JSON.stringify(next))
-                  }}
-                >
-                  <option value="">
-                    default{defaults[agent] ? ` (${defaults[agent]})` : ''}
-                  </option>
-                  {models.map((m) => (
-                    <option key={m} value={m}>
-                      {m}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ))}
-            <div className="swarm-coder-team">
-              <span className="swarm-coder-team-label">
-                Coder team ({coderModels.length || 1}) — takes turns per task,
-                escalates on failure
-              </span>
-              <div className="swarm-coder-team-picks">
-                {models.map((m) => {
-                  const active = coderModels.includes(m)
-                  return (
-                    <button
-                      key={m}
-                      type="button"
-                      className={active ? 'chip chip-active' : 'chip'}
-                      onClick={() => {
-                        markCustom()
-                        const next = active
-                          ? coderModels.filter((v) => v !== m)
-                          : [...coderModels, m]
-                        setCoderModels(next)
-                        localStorage.setItem(
-                          'syrudas.swarmCoderModels',
-                          JSON.stringify(next),
-                        )
-                      }}
-                    >
-                      {m}
-                    </button>
-                  )
-                })}
-              </div>
-            </div>
-          </div>
-        )}
-
-        <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, fontSize: 12, padding: '4px 0 6px' }}>
-          <span style={{ opacity: 0.7 }}>Orchestrator planner</span>
-          <select
-            value={plannerModel}
-            disabled={unavailable || planBusy}
-            title="Model that splits your goal into tasks before the swarm starts"
-            onChange={(e) => {
-              setPlannerModel(e.target.value)
-              localStorage.setItem('syrudas.plannerModel', e.target.value)
-            }}
-          >
-            {Array.from(new Set([plannerModel, ...models])).map((m) => (
-              <option key={m} value={m}>{m}</option>
-            ))}
-          </select>
-          <span style={{ opacity: 0.6 }}>
-            splits your goal into tasks before the swarm starts
-          </span>
-        </div>
-      </details>
-      {orchNote && (
-        <div style={{ fontSize: 12, opacity: 0.75, padding: '0 0 6px' }}>{orchNote}</div>
-      )}
-      {planPreview ? (
-        <div style={{ border: '1px solid rgba(128,128,128,0.35)', padding: 8, marginBottom: 8, fontSize: 12 }}>
-          <div style={{ fontWeight: 600, marginBottom: 6 }}>Plan: {planPreview.summary}</div>
-          {planPreview.tasks.map((t) => (
-            <div key={t.id} style={{ marginBottom: 8 }}>
-              <div>
-                <strong>{t.title}</strong>{' '}
-                <span style={{ opacity: 0.7 }}>{t.profile_id}{t.depends_on?.length ? ` · after ${t.depends_on.join(',')}` : ''}</span>
-              </div>
-              <input
-                value={t.workspace}
-                onChange={(e) => editPreviewTask(t.id, { workspace: e.target.value })}
-                style={{ width: '100%', marginBottom: 4 }}
-              />
-              <textarea
-                value={t.task ?? t.original_task ?? ''}
-                rows={2}
-                onChange={(e) => editPreviewTask(t.id, { task: e.target.value })}
-                style={{ width: '100%' }}
-              />
-            </div>
-          ))}
-          <button className="btn btn-primary" disabled={planBusy} onClick={() => void approvePlan()}>
-            Approve &amp; run
-          </button>{' '}
-          <button className="btn" disabled={planBusy} onClick={() => { setPlanPreview(null); setOrchNote('') }}>
-            Cancel
-          </button>
-        </div>
-      ) : orchTasks.length > 0 && (
-        <div style={{ fontSize: 12, opacity: 0.8, padding: '0 0 8px', lineHeight: 1.5 }}>
-          {orchTasks.map((t) => (
-            <div
-              key={t.id}
-              title={t.workspace}
-              onClick={() => { if (t.run_id) onRunStarted?.(t.run_id) }}
-              style={{ cursor: t.run_id ? 'pointer' : 'default' }}
-            >
-              {t.status === 'success' ? '✓' : t.status === 'failed' ? '✗' : t.status === 'running' ? '●' : '○'}{' '}
-              {t.title}
-              {t.attempts > 1 ? ` (try ${t.attempts})` : ''}
-              {t.status === 'failed' && t.error ? ` — ${t.error}` : ''}
-            </div>
-          ))}
-        </div>
-      )}
-      <div className="composer">
-        <textarea
-          value={message}
-          placeholder={unavailable
-            ? 'Swarm unavailable — check SYRUDAS_SWARM_PATH'
-            : 'Describe the goal for this project…  (Enter to start, Shift+Enter for newline)'}
-          disabled={unavailable}
-          rows={Math.min(8, Math.max(1, message.split('\n').length))}
-          onChange={(e) => setMessage(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-              e.preventDefault()
-              if (!planPreview) void orchestrate()
-            }
-          }}
-        />
-        {running || orchSessionId ? (
-          <button className="btn btn-danger" onClick={stop}>
-            Stop
-          </button>
-        ) : (
-          <button
-            className="btn btn-primary"
-            disabled={!message.trim() || !project.trim() || unavailable || !!planPreview}
-            onClick={() => void orchestrate()}
-            title="Plan the goal and start the agent swarm in this project folder"
-          >
-            Start swarm
-          </button>
-        )}
-        {!running && !orchSessionId && !planPreview && (
-          <button
-            className="btn"
-            disabled={!message.trim() || !project.trim() || unavailable || planBusy}
-            onClick={() => void previewPlan()}
-            title="Ask the planner for tasks, preview and edit them before starting"
-          >
-            Preview plan
-          </button>
-        )}
-        {!running && !orchSessionId && !planPreview && (
-          <button
-            className="btn"
-            disabled={!message.trim() || unavailable || planBusy}
-            onClick={() => void send()}
-            title="Send one task straight to the swarm without the orchestrator"
-          >
-            Direct run
-          </button>
-        )}
       </div>
     </div>
   )

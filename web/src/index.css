@@ -1528,21 +1528,148 @@ body {
   text-align: center;
 }
 
+.swarm-launch {
+  margin: 0 24px 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-card);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.swarm-launch label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--text-dim);
+}
+
+.swarm-launch input,
+.swarm-launch textarea {
+  width: 100%;
+  max-width: none;
+  box-sizing: border-box;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 9px 11px;
+  font-family: var(--font);
+  font-size: 14px;
+  line-height: 1.4;
+  outline: none;
+}
+
+.swarm-launch input:focus,
+.swarm-launch textarea:focus {
+  border-color: var(--accent);
+}
+
+.swarm-launch textarea {
+  resize: vertical;
+  min-height: 56px;
+}
+
+.swarm-launch-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.swarm-launch-actions .form-error {
+  margin: 0;
+}
+
+.swarm-note {
+  font-size: 12px;
+  opacity: 0.75;
+}
+
+.swarm-plan-preview {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px;
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.swarm-plan-title {
+  font-weight: 600;
+}
+
+.swarm-plan-task {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.swarm-task-list {
+  font-size: 12px;
+  opacity: 0.85;
+  line-height: 1.5;
+}
+
 .swarm-advanced {
-  padding: 0 24px 8px;
+  padding: 0;
 }
 
 .swarm-advanced summary {
   cursor: pointer;
   font-size: 13px;
   color: var(--text-dim);
-  padding: 4px 0;
+  padding: 2px 0;
 }
 
-.swarm-advanced .swarm-workspace-row,
-.swarm-advanced .swarm-models {
-  padding-left: 0;
-  padding-right: 0;
+.swarm-advanced-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 8px;
+}
+
+.swarm-launch .swarm-workspace-row {
+  padding: 0;
+}
+
+.swarm-advanced-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  align-items: flex-end;
+}
+
+.swarm-advanced-row label {
+  min-width: 200px;
+}
+
+.swarm-advanced .swarm-profile-description {
+  padding-bottom: 0;
+  min-width: 0;
+}
+
+.swarm-subadvanced summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--text-dim);
+  padding: 2px 0;
+}
+
+.swarm-subadvanced .swarm-models {
+  padding: 8px 0 0;
+}
+
+.swarm-section-head {
+  padding: 0 24px 6px;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--text-dim);
 }
 
 .swarm-workspace-row {
