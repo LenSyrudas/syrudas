@@ -657,12 +657,14 @@ export const orchestratorStart = (
   planOverride?: { summary?: string; tasks: OrchestratorTask[] },
   maxTotalRuns = 6,
   maxSeconds = 3600,
+  project?: string,
 ) =>
   fetch('/api/orchestrator/start', {
     method: 'POST',
     headers: jsonHeaders,
     body: JSON.stringify({
       goal,
+      project,
       workspace,
       profile_id: profileId && profileId !== 'custom' ? profileId : undefined,
       max_runs: maxRuns,
@@ -677,6 +679,36 @@ export const orchestratorStart = (
     }),
   }).then((r) => json<OrchestratorSession>(r))
 
+export const orchestratorLaunch = (
+  goal: string,
+  project: string,
+  workspace?: string,
+  profileId?: string,
+  maxRuns = 2,
+  agentModels?: Record<string, string>,
+  coderModels?: string[],
+  plannerModel?: string,
+  maxTotalRuns = 6,
+  maxSeconds = 3600,
+) =>
+  fetch('/api/orchestrator/launch', {
+    method: 'POST',
+    headers: jsonHeaders,
+    body: JSON.stringify({
+      goal,
+      project,
+      workspace,
+      profile_id: profileId && profileId !== 'custom' ? profileId : undefined,
+      max_runs: maxRuns,
+      agent_models:
+        agentModels && Object.keys(agentModels).length ? agentModels : undefined,
+      coder_models: coderModels && coderModels.length ? coderModels : undefined,
+      planner_model: plannerModel,
+      max_total_runs: maxTotalRuns,
+      max_seconds: maxSeconds,
+    }),
+  }).then((r) => json<OrchestratorSession>(r))
+
 export const orchestratorPlan = (
   goal: string,
   workspace?: string,
@@ -685,12 +717,14 @@ export const orchestratorPlan = (
   agentModels?: Record<string, string>,
   coderModels?: string[],
   plannerModel?: string,
+  project?: string,
 ) =>
   fetch('/api/orchestrator/plan', {
     method: 'POST',
     headers: jsonHeaders,
     body: JSON.stringify({
       goal,
+      project,
       workspace,
       profile_id: profileId && profileId !== 'custom' ? profileId : undefined,
       max_runs: maxRuns,

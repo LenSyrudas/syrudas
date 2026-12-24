@@ -77,9 +77,11 @@ telemetry, no cloud component. The server binds to loopback and refuses anything
   summaries, and startup reconciliation keep long runs from wedging or leaking after a
   crash. Setup and multi-GPU model pinning:
   [docs/SETUP.md](docs/SETUP.md#4a-the-agent-swarm)
-- **Run orchestrator** — give the planning layer a larger goal and it asks a local
-  planner model for a dependency-aware task plan. You can preview and edit each task
-  before approving; independent tasks fan out across distinct workspaces while
+- **Run orchestrator** — tell it the project (folder path or name) and the goal,
+  then press **Start swarm**. It creates the project folder if needed, asks a local
+  planner model for a dependency-aware task plan, and starts the swarm immediately;
+  you can also preview and edit each task before starting. Independent tasks fan out
+  across distinct workspaces while
   same-workspace work queues behind the workspace lock, tasks that need an exclusive
   model serialize, failed dependencies skip their dependents, and failed tasks retry
   with the previous failure summary. Sessions persist in SQLite with total-run and

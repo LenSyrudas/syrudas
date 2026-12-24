@@ -37,6 +37,24 @@ def test_start_route_returns_session(monkeypatch):
     assert body["profile_id"] == "forge"
 
 
+def test_launch_route_returns_session(monkeypatch):
+    async def fake_launch(goal, project, workspace, profile_id, max_runs, *_args):
+        return {"id": "o2", "goal": goal, "project": project, "workspace": workspace,
+                "profile_id": profile_id, "status": "running",
+                "attempts": 1, "current_run_id": "r2",
+                "run_ids": ["r2"], "plan": {"max_runs": max_runs}}
+
+    monkeypatch.setattr(orchestrator, "launch", fake_launch)
+    client = TestClient(app, base_url="http://localhost")
+    resp = client.post("/api/orchestrator/launch", json={
+        "goal": "build it", "project": "my-game", "profile_id": "forge"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["current_run_id"] == "r2"
+    assert body["project"] == "my-game"
+    assert body["profile_id"] == "forge"
+
+
 def test_preview_route_returns_plan(monkeypatch):
     async def fake_preview(goal, workspace, profile_id, max_runs,
                            agent_models=None, coder_models=None,

@@ -16,13 +16,14 @@ import logging
 import os
 import re
 import time
+from pathlib import Path
 from typing import Optional
 
 import httpx
 from fastapi import HTTPException
 
 from . import db
-from .config import DEFAULT_WORKSPACE
+from .config import DATA_DIR, DEFAULT_WORKSPACE
 from .routes.swarm import (
     SWARM_PROFILES,
     _active_run_in_workspace,
@@ -292,6 +293,57 @@ async def resolve_workspace(workspace: Optional[str]) -> str:
     if runs and runs[0].get("workspace"):
         return runs[0]["workspace"]
     return str(DEFAULT_WORKSPACE)
+
+
+def _project_slug(name: str) -> str:
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", name.strip()).strip(".-")
+    return slug or "project"
+
+
+def resolve_project_workspace(project: Optional[str],
+                              workspace: Optional[str] = None) -> str:
+    """Resolve a project folder path or name to an existing workspace directory.
+
+    An explicit workspace wins. A path-like project is expanded and created
+    where the user pointed it; a bare name becomes DATA_DIR/projects/<slug>.
+    Returns "" when neither a project nor a workspace was supplied.
+    """
+    if workspace and workspace.strip():
+        return workspace.strip()
+    raw = (project or "").strip()
+    if not raw:
+        return ""
+    expanded = os.path.expanduser(raw)
+    looks_like_path = (
+        os.path.isabs(expanded)
+        or any(sep in raw for sep in ("/", "\\"))
+        or raw.startswith(".")
+    )
+    if looks_like_path:
+        target = Path(expanded).resolve()
+    else:
+        target = (Path(DATA_DIR) / "projects" / _project_slug(raw)).resolve()
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise HTTPException(400, f"Could not create project folder {target}: {exc}")
+    return str(target)
+
+
+async def launch(goal: str, project: Optional[str] = None,
+                 workspace: Optional[str] = None,
+                 profile_id: Optional[str] = None, max_runs: int = 2,
+                 agent_models: Optional[dict] = None,
+                 coder_models: Optional[list[str]] = None,
+                 planner_model: Optional[str] = None,
+                 max_total_runs: int = 6, max_seconds: int = 3600) -> dict:
+    """One-step entry: project + goal -> plan -> start the agent swarm."""
+    resolved = resolve_project_workspace(project, workspace)
+    if not resolved:
+        raise HTTPException(400, "A project folder or name is required")
+    return await start(
+        goal, resolved, profile_id, max_runs, agent_models, coder_models,
+        True, planner_model, None, max_total_runs, max_seconds)
 
 
 def _followup_message(goal: str, status: str, summary: str) -> str:

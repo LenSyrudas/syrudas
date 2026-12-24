@@ -13,6 +13,7 @@ router = APIRouter(prefix="/orchestrator", tags=["orchestrator"])
 
 class OrchestratorStart(BaseModel):
     goal: str
+    project: Optional[str] = None
     workspace: Optional[str] = None
     profile_id: Optional[str] = None
     max_runs: int = 2
@@ -25,8 +26,22 @@ class OrchestratorStart(BaseModel):
     max_seconds: int = 3600
 
 
+class OrchestratorLaunch(BaseModel):
+    goal: str
+    project: Optional[str] = None
+    workspace: Optional[str] = None
+    profile_id: Optional[str] = None
+    max_runs: int = 2
+    agent_models: Optional[dict[str, str]] = None
+    coder_models: Optional[list[str]] = None
+    planner_model: Optional[str] = None
+    max_total_runs: int = 6
+    max_seconds: int = 3600
+
+
 class OrchestratorPlan(BaseModel):
     goal: str
+    project: Optional[str] = None
     workspace: Optional[str] = None
     profile_id: Optional[str] = None
     max_runs: int = 2
@@ -38,15 +53,30 @@ class OrchestratorPlan(BaseModel):
 @router.post("/plan")
 async def plan(req: OrchestratorPlan):
     """Dry-run: return the task plan without starting a run."""
+    workspace = req.workspace
+    if req.project and not workspace:
+        workspace = orchestrator.resolve_project_workspace(req.project)
     return await orchestrator.preview(
-        req.goal, req.workspace, req.profile_id, req.max_runs,
+        req.goal, workspace, req.profile_id, req.max_runs,
         req.agent_models, req.coder_models, req.planner_model)
+
+
+@router.post("/launch")
+async def launch(req: OrchestratorLaunch):
+    """Project + goal -> plan and start the swarm in one call."""
+    return await orchestrator.launch(
+        req.goal, req.project, req.workspace, req.profile_id, req.max_runs,
+        req.agent_models, req.coder_models, req.planner_model,
+        req.max_total_runs, req.max_seconds)
 
 
 @router.post("/start")
 async def start(req: OrchestratorStart):
+    workspace = req.workspace
+    if req.project and not workspace:
+        workspace = orchestrator.resolve_project_workspace(req.project)
     session = await orchestrator.start(
-        req.goal, req.workspace, req.profile_id, req.max_runs,
+        req.goal, workspace, req.profile_id, req.max_runs,
         req.agent_models, req.coder_models, req.decompose, req.planner_model,
         req.plan, req.max_total_runs, req.max_seconds)
     return session

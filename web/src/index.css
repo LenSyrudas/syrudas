@@ -1528,6 +1528,23 @@ body {
   text-align: center;
 }
 
+.swarm-advanced {
+  padding: 0 24px 8px;
+}
+
+.swarm-advanced summary {
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--text-dim);
+  padding: 4px 0;
+}
+
+.swarm-advanced .swarm-workspace-row,
+.swarm-advanced .swarm-models {
+  padding-left: 0;
+  padding-right: 0;
+}
+
 .swarm-workspace-row {
   padding: 4px 24px 0;
 }

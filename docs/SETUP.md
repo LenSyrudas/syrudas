@@ -167,23 +167,20 @@ jobs, and everything it writes lands in a folder you choose.
 
 ### Using it
 
-- **Describe the task** in the box at the bottom and press **Enter**
-  (Shift+Enter for a newline). Be concrete: "a browser game where a cube
-  collects coins, arrow keys to move" works far better than "make a game".
-- **Workspace** (optional but recommended): the folder the swarm works in.
-  **Give every project its own empty folder** (e.g. `D:\projects\cube-game`).
-  If you leave it blank or point it at a big existing directory, the planner
-  has to wade through unrelated files — slower plans, and the swarm may even
-  write into a project that has nothing to do with the task.
-- **Per-agent model pickers**: each of the twelve roles has a dropdown fed by
-  the models your backend currently serves. Leave one on *default* to use the
-  swarm config's routing. Your picks are remembered in the browser.
-- **Plan before you run**: the **Plan** button asks the local planner to split
-  your goal into a task graph, then lets you edit each task's workspace and text
-  before approving. Independent tasks can run in parallel in different
-  workspaces; the same workspace queues, and tasks using an exclusive model run
-  one at a time. **Orchestrate** skips the preview and starts planning and running
-  directly.
+- **Tell the orchestrator the project and goal, then press Start swarm.** The
+  **Project** field takes either a folder path (`D:\projects\cube-game`) or a bare
+  name (`cube-game`, created under the app's `data\projects\` folder). Enter the
+  goal in the box at the bottom and press **Enter** (Shift+Enter for a newline).
+  Be concrete: "a browser game where a cube collects coins, arrow keys to move"
+  works far better than "make a game". The orchestrator creates the project folder
+  if needed, asks the local planner to split the goal into a task graph, and starts
+  the agent swarm in that folder.
+- **Preview plan** asks the planner for the task graph first and lets you edit each
+  task's workspace and text before starting. **Direct run** sends one task straight
+  to the swarm without the orchestrator.
+- **Model settings & workspace override** (collapsed under Advanced): choose a
+  model profile, override individual role models, pick the planner model, or point
+  a run at a different workspace folder. Your picks are remembered in the browser.
 - **Runs survive navigation.** Starting a task creates an entry in the
   sidebar's **Swarm runs** list — you can switch to another view or close the
   tab and the run keeps going; click the entry to reattach and watch it
@@ -514,4 +511,4 @@ Syrudas is local-first and single-user by design:
 | Models landed on the wrong GPU after a hardware change | CUDA device IDs get renumbered when cards are added/swapped — all pins shift with them. Check Ctrl+Shift+H in LM Studio and update each model's pin (see [Multi-GPU](#4b-multi-gpu-setups-with-lm-studio)). |
 | LM Studio shows fewer GPUs than Windows | Fully quit LM Studio (tray included) and relaunch it; it enumerates GPUs at startup. |
 | `nvidia-smi` fails with "Failed to initialize NVML" | Driver-stack mismatch (often after a driver update or GPU swap without a clean reinstall). LM Studio doesn't use NVML so models still work; a clean NVIDIA driver reinstall fixes monitoring. |
-| A swarm run wrote files somewhere unexpected | No workspace was set, so it used your home folder — or a too-broad one. Always give each run its own empty project folder. |
+| A swarm run wrote files somewhere unexpected | No project was set, so a direct run used your home folder - or a too-broad one. Always give each run its own project folder. |

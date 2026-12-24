@@ -10,6 +10,48 @@ if str(ROOT) not in sys.path:
 from server import orchestrator  # noqa: E402
 
 
+def test_resolve_project_workspace_creates_named_and_path_projects(tmp_path, monkeypatch):
+    monkeypatch.setattr(orchestrator, "DATA_DIR", tmp_path)
+    named = orchestrator.resolve_project_workspace("Cube Game")
+    assert Path(named) == (tmp_path / "projects" / "Cube-Game").resolve()
+    assert Path(named).is_dir()
+    explicit = tmp_path / "custom" / "app"
+    assert orchestrator.resolve_project_workspace(str(explicit)) == str(explicit.resolve())
+    assert explicit.is_dir()
+    override = tmp_path / "override"
+    assert orchestrator.resolve_project_workspace("ignored", str(override)) == str(override)
+    assert orchestrator.resolve_project_workspace("") == ""
+
+
+def test_launch_requires_project_and_starts_decomposed_plan(tmp_path, monkeypatch):
+    captured = {}
+
+    async def fake_start(goal, workspace, profile_id, max_runs, agent_models,
+                        coder_models, decompose, planner_model, plan_override,
+                        max_total_runs, max_seconds):
+        captured.update({
+            "goal": goal, "workspace": workspace, "decompose": decompose,
+            "plan_override": plan_override, "max_total_runs": max_total_runs,
+            "max_seconds": max_seconds,
+        })
+        return {"id": "o1", "workspace": workspace}
+
+    monkeypatch.setattr(orchestrator, "start", fake_start)
+    try:
+        asyncio.run(orchestrator.launch("build the game", project=""))
+    except Exception as exc:
+        assert "project folder or name" in str(exc)
+    else:
+        raise AssertionError("launch should require a project")
+    project = tmp_path / "my-game"
+    got = asyncio.run(orchestrator.launch("build the game", project=str(project)))
+    assert got["workspace"] == str(project.resolve())
+    assert project.is_dir()
+    assert captured["goal"] == "build the game"
+    assert captured["decompose"] is True
+    assert captured["plan_override"] is None
+
+
 def test_choose_profile_keywords_and_validation():
     assert orchestrator.choose_profile("fix the NPC contract")["id"] == "forge"
     assert orchestrator.choose_profile("heavy full repo rewrite")["id"] == "heavy-coding"
