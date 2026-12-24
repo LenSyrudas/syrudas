@@ -50,6 +50,12 @@ class OrchestratorPlan(BaseModel):
     planner_model: Optional[str] = None
 
 
+@router.get("/resolve")
+async def resolve(project: Optional[str] = None, workspace: Optional[str] = None):
+    """Preview the folder a project name/path resolves to without creating it."""
+    return orchestrator.preview_project_workspace(project, workspace)
+
+
 @router.post("/plan")
 async def plan(req: OrchestratorPlan):
     """Dry-run: return the task plan without starting a run."""
@@ -99,3 +105,16 @@ async def get_run(session_id: str):
 async def stop_run(session_id: str):
     session = await orchestrator.stop(session_id)
     return {"ok": True, "session": session}
+
+
+@router.delete("/runs/{session_id}")
+async def delete_run(session_id: str):
+    session = await db.get_orchestrator_run(session_id)
+    if not session:
+        raise HTTPException(404, "Unknown orchestrator session")
+    if session.get("status") == "running":
+        await orchestrator.stop(session_id)
+    deleted = await db.delete_orchestrator_run(session_id)
+    if not deleted:
+        raise HTTPException(404, "Unknown orchestrator session")
+    return {"ok": True}

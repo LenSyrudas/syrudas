@@ -598,6 +598,13 @@ export const swarmStopRun = (id: string) =>
 export const swarmDeleteRun = (id: string) =>
   fetch(`/api/swarm/runs/${id}`, { method: 'DELETE' }).then((r) => json<{ ok: boolean }>(r))
 
+export const swarmPickFolder = (initial?: string) =>
+  fetch('/api/swarm/pick-folder', {
+    method: 'POST',
+    headers: jsonHeaders,
+    body: JSON.stringify({ initial: initial || undefined }),
+  }).then((r) => json<{ path: string | null }>(r))
+
 // --- top-level orchestrator ---
 
 export interface OrchestratorTask {
@@ -744,6 +751,18 @@ export const orchestratorRun = (id: string) =>
 export const orchestratorStop = (id: string) =>
   fetch(`/api/orchestrator/runs/${id}/stop`, { method: 'POST' })
     .then((r) => json<{ ok: boolean; session: OrchestratorSession }>(r))
+
+export const orchestratorDelete = (id: string) =>
+  fetch(`/api/orchestrator/runs/${id}`, { method: 'DELETE' })
+    .then((r) => json<{ ok: boolean }>(r))
+
+export const orchestratorResolve = (project?: string, workspace?: string) => {
+  const params = new URLSearchParams()
+  if (project) params.set('project', project)
+  if (workspace) params.set('workspace', workspace)
+  return fetch(`/api/orchestrator/resolve?${params.toString()}`)
+    .then((r) => json<{ workspace: string; exists: boolean; is_new: boolean }>(r))
+}
 
 // --- chat streaming ---
 

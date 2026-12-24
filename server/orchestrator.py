@@ -300,6 +300,35 @@ def _project_slug(name: str) -> str:
     return slug or "project"
 
 
+def _project_target(project: Optional[str],
+                    workspace: Optional[str] = None) -> Optional[Path]:
+    """Compute the target project folder without creating it."""
+    if workspace and workspace.strip():
+        return Path(workspace.strip()).expanduser().resolve()
+    raw = (project or "").strip()
+    if not raw:
+        return None
+    expanded = os.path.expanduser(raw)
+    looks_like_path = (
+        os.path.isabs(expanded)
+        or any(sep in raw for sep in ("/", "\\"))
+        or raw.startswith(".")
+    )
+    if looks_like_path:
+        return Path(expanded).resolve()
+    return (Path(DATA_DIR) / "projects" / _project_slug(raw)).resolve()
+
+
+def preview_project_workspace(project: Optional[str],
+                              workspace: Optional[str] = None) -> dict:
+    """Return the resolved project folder and whether it already exists."""
+    target = _project_target(project, workspace)
+    if target is None:
+        return {"workspace": "", "exists": False, "is_new": False}
+    exists = target.is_dir()
+    return {"workspace": str(target), "exists": exists, "is_new": not exists}
+
+
 def resolve_project_workspace(project: Optional[str],
                               workspace: Optional[str] = None) -> str:
     """Resolve a project folder path or name to an existing workspace directory.
@@ -308,21 +337,9 @@ def resolve_project_workspace(project: Optional[str],
     where the user pointed it; a bare name becomes DATA_DIR/projects/<slug>.
     Returns "" when neither a project nor a workspace was supplied.
     """
-    if workspace and workspace.strip():
-        return workspace.strip()
-    raw = (project or "").strip()
-    if not raw:
+    target = _project_target(project, workspace)
+    if target is None:
         return ""
-    expanded = os.path.expanduser(raw)
-    looks_like_path = (
-        os.path.isabs(expanded)
-        or any(sep in raw for sep in ("/", "\\"))
-        or raw.startswith(".")
-    )
-    if looks_like_path:
-        target = Path(expanded).resolve()
-    else:
-        target = (Path(DATA_DIR) / "projects" / _project_slug(raw)).resolve()
     try:
         target.mkdir(parents=True, exist_ok=True)
     except OSError as exc:

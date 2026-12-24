@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { swarmChat, swarmModels, swarmRun, swarmRuns, swarmStatus, swarmStopRun, orchestratorStart, orchestratorLaunch, orchestratorPlan, orchestratorRun, orchestratorRuns, orchestratorStop, type SwarmProfile, type OrchestratorTask, type OrchestratorPlan } from '../api'
+import { swarmChat, swarmModels, swarmRun, swarmRuns, swarmStatus, swarmStopRun, swarmPickFolder, orchestratorStart, orchestratorLaunch, orchestratorPlan, orchestratorRun, orchestratorRuns, orchestratorResolve, orchestratorStop, type SwarmProfile, type OrchestratorTask, type OrchestratorPlan } from '../api'
 
 // One line of the swarm CLI's NDJSON stream. The swarm emits its own event
 // names; we only special-case the ones the UI renders distinctly and dim the
@@ -116,6 +116,27 @@ const STAGE_TO_AGENT: Record<string, string> = {
   release: 'release',
 }
 
+const STAGE_LABELS: Record<string, string> = {
+  plan: 'Plan',
+  implement: 'Implement',
+  review: 'Review',
+  generate_tests: 'Generate tests',
+  run_tests: 'Run tests',
+  polish: 'Polish',
+  build: 'Build',
+  explore: 'Explore',
+  debug_triage: 'Debug',
+  archive: 'Archive',
+  assets: 'Assets',
+  docs: 'Docs',
+  release: 'Release',
+  tools: 'Tools',
+  tool_stage: 'Tools',
+  coder: 'Code',
+  fix: 'Fix',
+  verify: 'Verify',
+}
+
 type AgentState = 'idle' | 'running' | 'done' | 'failed'
 
 interface AgentInfo {
@@ -162,7 +183,9 @@ export default function SwarmView({
   handoff,
   onHandoffConsumed,
   runId,
+  orchestratorId,
   onRunStarted,
+  onOrchestratorStarted,
   onRunsChanged,
 }: {
   /** a task handed off from the main chat - fired once availability is known */
@@ -170,8 +193,12 @@ export default function SwarmView({
   onHandoffConsumed?: () => void
   /** the persisted run selected in the sidebar; null = fresh panel */
   runId?: string | null
+  /** the persisted orchestrator session selected in the sidebar */
+  orchestratorId?: string | null
   /** a run we started just got its server-side id (and sidebar entry) */
   onRunStarted?: (id: string) => void
+  /** an orchestrator session we started got its server-side id */
+  onOrchestratorStarted?: (id: string) => void
   /** run metadata changed (status/verdict) - refresh the sidebar list */
   onRunsChanged?: () => void
 }) {
@@ -182,6 +209,13 @@ export default function SwarmView({
   const [message, setMessage] = useState('')
   const [project, setProject] = useState(() => localStorage.getItem('syrudas.project') ?? '')
   const [recentProjects, setRecentProjects] = useState<string[]>([])
+  const [resolvedProject, setResolvedProject] = useState<{
+    workspace: string
+    exists: boolean
+    is_new: boolean
+  } | null>(null)
+  const [stages, setStages] = useState<{ name: string; status: 'running' | 'done' | 'failed' }[]>([])
+  const [logFilter, setLogFilter] = useState<'all' | 'stages' | 'files' | 'other'>('all')
   const [workspace, setWorkspace] = useState('')
   const [running, setRunning] = useState(false)
   const [error, setError] = useState('')
@@ -289,12 +323,15 @@ export default function SwarmView({
           .filter((w): w is string => Boolean(w && w.trim())),
       )).slice(0, 6)
       setRecentProjects(projects)
-      const active = sessions.find((s) => s.status === 'running')
+      const active = !orchestratorId && !runId
+        ? sessions.find((s) => s.status === 'running')
+        : undefined
       if (active) {
         const maxRuns = Number(active.plan?.max_runs ?? 2)
         setOrchSessionId(active.id)
         setOrchTasks(active.plan?.tasks ?? [])
         setOrchNote(`Orchestrator active — attempt ${active.attempts}/${maxRuns}; failed runs are retried automatically.`)
+        onOrchestratorStarted?.(active.id)
         if (active.current_run_id) onRunStarted?.(active.current_run_id)
       }
     }).catch(() => {})
@@ -303,6 +340,56 @@ export default function SwarmView({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  // Preview the resolved project folder before starting.
+  useEffect(() => {
+    const proj = project.trim()
+    const ws = workspace.trim()
+    if (!proj && !ws) {
+      setResolvedProject(null)
+      return
+    }
+    const timer = window.setTimeout(() => {
+      orchestratorResolve(proj || undefined, ws || undefined)
+        .then((info) => setResolvedProject(info.workspace ? info : null))
+        .catch(() => setResolvedProject(null))
+    }, 250)
+    return () => window.clearTimeout(timer)
+  }, [project, workspace])
+
+  // Load a persisted orchestrator session selected in the sidebar.
+  useEffect(() => {
+    if (!orchestratorId) return
+    let cancelled = false
+    orchestratorRun(orchestratorId)
+      .then((s) => {
+        if (cancelled) return
+        const maxRuns = Number(s.plan?.max_runs ?? 2)
+        const tasks = s.plan?.tasks ?? []
+        const done = tasks.filter((t) => t.status === 'success').length
+        setOrchTasks(tasks)
+        setOrchNote(
+          `Orchestrator ${s.status} — attempt ${s.attempts}/${maxRuns}` +
+            (tasks.length ? ` · ${done}/${tasks.length} tasks done` : '') +
+            (s.error ? `: ${s.error}` : ''),
+        )
+        if (s.current_run_id) onRunStarted?.(s.current_run_id)
+        setOrchSessionId(s.status === 'running' ? s.id : null)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [orchestratorId])
+
+  // Selecting a plain swarm run clears any orchestrator task context.
+  useEffect(() => {
+    if (!orchestratorId && runId) {
+      setOrchTasks([])
+      setOrchNote('')
+    }
+  }, [runId, orchestratorId])
 
   // keep the newest event in view as the stream grows
   useEffect(() => {
@@ -326,19 +413,43 @@ export default function SwarmView({
     setRows((r) => [...r, { id: crypto.randomUUID(), ...toRow(ev) }])
     const type = ev.type ?? ''
     const agent = agentFor(ev)
-    if (type === 'stage_start' && agent) {
-      const detail = pick(ev, 'detail')
-      setAgentInfos((prev) => ({
-        ...prev,
-        [agent]: { state: 'running', detail: detail !== undefined ? String(detail) : '' },
-      }))
-    } else if (type === 'stage_end' && agent) {
+    const stageName = String(pick(ev, 'stage', 'name', 'label') ?? '')
+    if (type === 'stage_start') {
+      if (stageName) {
+        setStages((prev) => {
+          const idx = prev.findIndex((s) => s.name === stageName)
+          if (idx >= 0) {
+            return prev.map((s, i) => (i === idx ? { ...s, status: 'running' } : s))
+          }
+          return [...prev, { name: stageName, status: 'running' }]
+        })
+      }
+      if (agent) {
+        const detail = pick(ev, 'detail')
+        setAgentInfos((prev) => ({
+          ...prev,
+          [agent]: { state: 'running', detail: detail !== undefined ? String(detail) : '' },
+        }))
+      }
+    } else if (type === 'stage_end') {
       const st = String(pick(ev, 'status', 'state') ?? '')
       const failed = /fail|error/i.test(st)
-      setAgentInfos((prev) => ({
-        ...prev,
-        [agent]: { state: failed ? 'failed' : 'done', detail: st },
-      }))
+      if (stageName) {
+        setStages((prev) => {
+          const idx = prev.findIndex((s) => s.name === stageName)
+          const status = failed ? 'failed' : 'done'
+          if (idx >= 0) {
+            return prev.map((s, i) => (i === idx ? { ...s, status } : s))
+          }
+          return [...prev, { name: stageName, status }]
+        })
+      }
+      if (agent) {
+        setAgentInfos((prev) => ({
+          ...prev,
+          [agent]: { state: failed ? 'failed' : 'done', detail: st },
+        }))
+      }
     } else if (type === 'file_written') {
       setStats((s) => ({ ...s, files: s.files + 1 }))
     } else if (type === 'test_result') {
@@ -373,6 +484,8 @@ export default function SwarmView({
 
   function resetBoard() {
     setRows([])
+    setStages([])
+    setLogFilter('all')
     setAgentInfos(idleAgents())
     setStats(EMPTY_STATS)
     setError('')
@@ -523,6 +636,18 @@ export default function SwarmView({
     }
   }
 
+  async function browseFolder() {
+    try {
+      const res = await swarmPickFolder(resolvedProject?.workspace || project.trim() || undefined)
+      if (res.path) {
+        setProject(res.path)
+        localStorage.setItem('syrudas.project', res.path)
+      }
+    } catch (e) {
+      setError(String(e))
+    }
+  }
+
   async function orchestrate() {
     const msg = message.trim()
     const proj = project.trim()
@@ -550,6 +675,7 @@ export default function SwarmView({
       setOrchNote(`Orchestrator active — attempt ${session.attempts}/${maxRuns}; failed runs are retried automatically.`)
       setOrchTasks(session.plan?.tasks ?? [])
       setOrchSessionId(session.id)
+      onOrchestratorStarted?.(session.id)
       if (session.current_run_id) onRunStarted?.(session.current_run_id)
       onRunsChanged?.()
     } catch (e) {
@@ -629,6 +755,7 @@ export default function SwarmView({
       setOrchNote(`Orchestrator active — attempt ${session.attempts}/${maxRuns}; failed runs are retried automatically.`)
       setOrchTasks(session.plan?.tasks ?? [])
       setOrchSessionId(session.id)
+      onOrchestratorStarted?.(session.id)
       if (session.current_run_id) onRunStarted?.(session.current_run_id)
       onRunsChanged?.()
     } catch (e) {
@@ -711,6 +838,22 @@ export default function SwarmView({
     [stats.result, 'Result'],
   ]
 
+  const filteredRows = logFilter === 'all'
+    ? rows
+    : rows.filter((r) =>
+        logFilter === 'stages'
+          ? (r.kind === 'stage_start' || r.kind === 'stage_end' || r.kind === 'run_end')
+          : logFilter === 'files'
+            ? r.kind === 'file_written'
+            : r.kind === 'other')
+  const taskTotal = orchTasks.length
+  const taskDone = orchTasks.filter((t) => t.status === 'success').length
+  const totalSteps = taskTotal || stages.length
+  const doneSteps = taskTotal ? taskDone : stages.filter((s) => s.status !== 'running').length
+  const progressPercent = totalSteps
+    ? Math.round((doneSteps / totalSteps) * 100)
+    : (running ? 8 : 0)
+
   return (
     <div className="swarm">
       <div className="swarm-head">
@@ -733,18 +876,35 @@ export default function SwarmView({
         <div className="swarm-launch-row">
           <label>
             Project
-            <input
-              value={project}
-              list="swarm-recent-projects"
-              placeholder="project folder path or name (e.g. D:/projects/cube-game or cube-game)"
-              onChange={(e) => {
-                setProject(e.target.value)
-                localStorage.setItem('syrudas.project', e.target.value)
-              }}
-            />
+            <div className="swarm-project-row">
+              <input
+                value={project}
+                list="swarm-recent-projects"
+                placeholder="project folder path or name (e.g. D:/projects/cube-game or cube-game)"
+                onChange={(e) => {
+                  setProject(e.target.value)
+                  localStorage.setItem('syrudas.project', e.target.value)
+                }}
+              />
+              <button
+                type="button"
+                className="btn"
+                disabled={unavailable}
+                onClick={() => void browseFolder()}
+                title="Pick a project folder"
+              >
+                Browse…
+              </button>
+            </div>
             <span className="swarm-field-hint">
               Folder path, or a name created under the app's data/projects folder.
             </span>
+            {resolvedProject && (
+              <span className="swarm-field-hint swarm-resolved">
+                Will use: <code>{resolvedProject.workspace}</code>
+                {resolvedProject.is_new ? ' (new folder)' : ''}
+              </span>
+            )}
           </label>
           <datalist id="swarm-recent-projects">
             {recentProjects.map((p) => <option key={p} value={p} />)}
@@ -997,7 +1157,32 @@ export default function SwarmView({
         </details>
       </section>
 
-      <div className="swarm-section-head">Agent activity</div>
+      <div className="swarm-activity-head">
+        <div className="swarm-section-head">Agent activity</div>
+        {(running || stages.length > 0 || orchTasks.length > 0) && (
+          <div className="swarm-progress-wrap">
+            <div className="swarm-progress">
+              <div
+                className={`swarm-progress-bar${totalSteps ? '' : ' indeterminate'}`}
+                style={{ width: `${progressPercent}%` }}
+              />
+            </div>
+            <span className="swarm-progress-label">
+              {totalSteps ? `${doneSteps}/${totalSteps} · ${progressPercent}%` : 'starting…'}
+            </span>
+          </div>
+        )}
+      </div>
+      {stages.length > 0 && (
+        <div className="swarm-timeline">
+          {stages.map((s) => (
+            <span key={s.name} className={`swarm-stage-chip ${s.status}`} title={s.name}>
+              {s.status === 'running' ? '●' : s.status === 'done' ? '✓' : '✗'}{' '}
+              {STAGE_LABELS[s.name] ?? s.name}
+            </span>
+          ))}
+        </div>
+      )}
       <div className="swarm-cards">
         {shownAgents.map((a) => {
           const info = agentInfos[a] ?? { state: 'idle' as AgentState, detail: '' }
@@ -1033,11 +1218,29 @@ export default function SwarmView({
         ))}
       </div>
 
+      <div className="swarm-log-head">
+        <div className="swarm-section-head">Event log</div>
+        <div className="swarm-log-filters">
+          {(['all', 'stages', 'files', 'other'] as const).map((f) => (
+            <button
+              key={f}
+              type="button"
+              className={`chip ${logFilter === f ? 'chip-active' : ''}`}
+              onClick={() => setLogFilter(f)}
+            >
+              {f === 'all' ? 'All' : f === 'stages' ? 'Stages' : f === 'files' ? 'Files' : 'Other'}
+            </button>
+          ))}
+        </div>
+      </div>
       <div className="swarm-list" ref={listRef}>
         {rows.length === 0 && !running && (
           <div className="muted swarm-empty">No run selected — start a project above, or pick a past run in the sidebar.</div>
         )}
-        {rows.map((r) => (
+        {rows.length > 0 && filteredRows.length === 0 && (
+          <div className="muted swarm-empty">No events match this filter.</div>
+        )}
+        {filteredRows.map((r) => (
           <div key={r.id} className={rowClass(r.kind)}>
             {r.kind === 'file_written' ? (
               <span className="swarm-chip">{r.text}</span>

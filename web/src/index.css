@@ -1573,10 +1573,133 @@ body {
   min-height: 56px;
 }
 
+.swarm-project-row {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+
+.swarm-project-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.swarm-project-row .btn {
+  white-space: nowrap;
+}
+
 .swarm-field-hint {
   font-size: 11px;
   color: var(--text-dim);
   opacity: 0.8;
+}
+
+.swarm-resolved code {
+  font-family: monospace;
+  font-size: 11px;
+  word-break: break-all;
+}
+
+.swarm-activity-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 24px 6px;
+}
+
+.swarm-activity-head .swarm-section-head {
+  padding: 0;
+}
+
+.swarm-progress-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 180px;
+  max-width: 320px;
+  flex: 1;
+}
+
+.swarm-progress {
+  flex: 1;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.swarm-progress-bar {
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.25s ease;
+}
+
+.swarm-progress-bar.indeterminate {
+  animation: swarm-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes swarm-pulse {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 1; }
+}
+
+.swarm-progress-label {
+  font-size: 11px;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
+.swarm-timeline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 24px 8px;
+}
+
+.swarm-stage-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  color: var(--text-dim);
+}
+
+.swarm-stage-chip.running {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.swarm-stage-chip.done {
+  color: var(--ok);
+  border-color: var(--ok);
+}
+
+.swarm-stage-chip.failed {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
+.swarm-log-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 24px 6px;
+}
+
+.swarm-log-head .swarm-section-head {
+  padding: 0;
+}
+
+.swarm-log-filters {
+  display: flex;
+  gap: 6px;
 }
 
 .swarm-recent-projects {

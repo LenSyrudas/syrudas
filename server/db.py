@@ -1595,6 +1595,14 @@ async def list_orchestrator_runs() -> list[dict]:
     return [_orchestrator_row(r) for r in rows]
 
 
+async def delete_orchestrator_run(run_id: str) -> bool:
+    db = await get_db()
+    cursor = await db.execute(
+        "DELETE FROM orchestrator_runs WHERE id = ?", (run_id,))
+    await db.commit()
+    return cursor.rowcount > 0
+
+
 async def reconcile_orchestrator_runs() -> int:
     """Fail sessions whose in-memory supervisor died with the previous app."""
     db = await get_db()

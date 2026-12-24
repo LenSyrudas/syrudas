@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { exportConversationUrl, listConversations, listProviders, patchConversation, swarmRuns } from './api'
-import type { GenParams, SwarmRunSummary } from './api'
+import { exportConversationUrl, listConversations, listProviders, orchestratorRuns, patchConversation, swarmRuns } from './api'
+import type { GenParams, OrchestratorSession, SwarmRunSummary } from './api'
 import ArenaView from './components/ArenaView'
 import { PersonaPanel, TuningPopover } from './components/ChatControls'
 import ChatView from './components/ChatView'
@@ -63,6 +63,8 @@ function App() {
   // persisted swarm runs for the sidebar; the selected one loads in SwarmView
   const [swarmRunList, setSwarmRunList] = useState<SwarmRunSummary[]>([])
   const [activeSwarmRunId, setActiveSwarmRunId] = useState<string | null>(null)
+  const [orchestratorList, setOrchestratorList] = useState<OrchestratorSession[]>([])
+  const [activeOrchestratorId, setActiveOrchestratorId] = useState<string | null>(null)
   // The just-opened conversation's stored provider/model, applied to the picker
   // once providers have loaded (see the reconcile effect below). Decoupled from
   // the load callback so a cold-reload restore isn't lost to an empty providers
@@ -103,9 +105,18 @@ function App() {
       .then(setSwarmRunList)
       .catch(() => {}) // swarm route may be unavailable; the panel shows why
   }, [])
-  useEffect(() => {
+  const refreshOrchestratorRuns = useCallback(() => {
+    orchestratorRuns()
+      .then(setOrchestratorList)
+      .catch(() => {})
+  }, [])
+  const refreshSwarmData = useCallback(() => {
     refreshSwarmRuns()
-  }, [refreshSwarmRuns])
+    refreshOrchestratorRuns()
+  }, [refreshSwarmRuns, refreshOrchestratorRuns])
+  useEffect(() => {
+    refreshSwarmData()
+  }, [refreshSwarmData])
 
   useEffect(() => {
     localStorage.setItem('syrudas.view', view)
@@ -208,6 +219,7 @@ function App() {
         onSwarm={() => {
           // the nav button opens a fresh panel; existing runs open below
           setActiveSwarmRunId(null)
+          setActiveOrchestratorId(null)
           setView('swarm')
         }}
         onModels={() => setView('models')}
@@ -221,11 +233,23 @@ function App() {
         activeSwarmRunId={activeSwarmRunId}
         onSelectSwarmRun={(id) => {
           setActiveSwarmRunId(id)
+          setActiveOrchestratorId(null)
           setView('swarm')
         }}
         onSwarmRunDeleted={(id) => {
           if (id === activeSwarmRunId) setActiveSwarmRunId(null)
-          refreshSwarmRuns()
+          refreshSwarmData()
+        }}
+        orchestratorRuns={orchestratorList}
+        activeOrchestratorId={activeOrchestratorId}
+        onSelectOrchestratorRun={(id) => {
+          setActiveOrchestratorId(id)
+          setActiveSwarmRunId(null)
+          setView('swarm')
+        }}
+        onOrchestratorRunDeleted={(id) => {
+          if (id === activeOrchestratorId) setActiveOrchestratorId(null)
+          refreshSwarmData()
         }}
       />
       <main className="main">
@@ -244,11 +268,16 @@ function App() {
             handoff={swarmHandoff}
             onHandoffConsumed={() => setSwarmHandoff(null)}
             runId={activeSwarmRunId}
+            orchestratorId={activeOrchestratorId}
             onRunStarted={(id) => {
               setActiveSwarmRunId(id)
               refreshSwarmRuns()
             }}
-            onRunsChanged={refreshSwarmRuns}
+            onOrchestratorStarted={(id) => {
+              setActiveOrchestratorId(id)
+              refreshOrchestratorRuns()
+            }}
+            onRunsChanged={refreshSwarmData}
           />
         ) : (
           <>

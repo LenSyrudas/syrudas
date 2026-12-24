@@ -75,6 +75,42 @@ def test_preview_route_returns_plan(monkeypatch):
     assert body["tasks"][0]["task"] == "fix it"
 
 
+def test_resolve_route_previews_project_folder(monkeypatch):
+    monkeypatch.setattr(orchestrator, "preview_project_workspace", lambda project, workspace=None: {
+        "workspace": "D:/projects/demo", "exists": False, "is_new": True})
+    client = TestClient(app, base_url="http://localhost")
+    resp = client.get("/api/orchestrator/resolve", params={"project": "demo"})
+    assert resp.status_code == 200
+    assert resp.json() == {
+        "workspace": "D:/projects/demo", "exists": False, "is_new": True}
+
+
+def test_pick_folder_route(monkeypatch):
+    from server.routes import swarm as swarm_routes
+
+    monkeypatch.setattr(swarm_routes, "_choose_folder",
+                        lambda initial=None: "D:/projects/demo")
+    client = TestClient(app, base_url="http://localhost")
+    resp = client.post("/api/swarm/pick-folder", json={"initial": "D:/projects"})
+    assert resp.status_code == 200
+    assert resp.json()["path"] == "D:/projects/demo"
+
+
+def test_delete_session_route(monkeypatch):
+    async def get(sid):
+        return {"id": sid, "status": "success"}
+
+    async def delete(sid):
+        return True
+
+    monkeypatch.setattr(orchestrator.db, "get_orchestrator_run", get)
+    monkeypatch.setattr(orchestrator.db, "delete_orchestrator_run", delete)
+    client = TestClient(app, base_url="http://localhost")
+    resp = client.delete("/api/orchestrator/runs/o1")
+    assert resp.status_code == 200
+    assert resp.json()["ok"] is True
+
+
 def test_unknown_session_is_404(monkeypatch):
     async def missing(sid):
         return None

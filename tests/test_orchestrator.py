@@ -23,6 +23,14 @@ def test_resolve_project_workspace_creates_named_and_path_projects(tmp_path, mon
     assert orchestrator.resolve_project_workspace("") == ""
 
 
+def test_preview_project_workspace_does_not_create_folder(tmp_path, monkeypatch):
+    monkeypatch.setattr(orchestrator, "DATA_DIR", tmp_path)
+    info = orchestrator.preview_project_workspace("My App")
+    expected = (tmp_path / "projects" / "My-App").resolve()
+    assert info == {"workspace": str(expected), "exists": False, "is_new": True}
+    assert not expected.exists()
+
+
 def test_launch_requires_project_and_starts_decomposed_plan(tmp_path, monkeypatch):
     captured = {}
 

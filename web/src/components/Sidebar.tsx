@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { deleteConversation, patchConversation, swarmDeleteRun } from '../api'
-import type { SwarmRunSummary } from '../api'
+import { deleteConversation, orchestratorDelete, patchConversation, swarmDeleteRun } from '../api'
+import type { OrchestratorSession, SwarmRunSummary } from '../api'
 import type { Conversation } from '../types'
 import { setAppearance, THEME_EVENT } from '../theme'
 
@@ -50,6 +50,11 @@ interface Props {
   activeSwarmRunId?: string | null
   onSelectSwarmRun?: (id: string) => void
   onSwarmRunDeleted?: (id: string) => void
+  /** top-level orchestrator sessions */
+  orchestratorRuns?: OrchestratorSession[]
+  activeOrchestratorId?: string | null
+  onSelectOrchestratorRun?: (id: string) => void
+  onOrchestratorRunDeleted?: (id: string) => void
 }
 
 export default function Sidebar({
@@ -75,6 +80,10 @@ export default function Sidebar({
   activeSwarmRunId,
   onSelectSwarmRun,
   onSwarmRunDeleted,
+  orchestratorRuns,
+  activeOrchestratorId,
+  onSelectOrchestratorRun,
+  onOrchestratorRunDeleted,
 }: Props) {
   const [query, setQuery] = useState('')
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -90,6 +99,10 @@ export default function Sidebar({
   const shownRuns = q
     ? (swarmRuns ?? []).filter((r) => r.title.toLowerCase().includes(q))
     : (swarmRuns ?? [])
+  const shownOrch = q
+    ? (orchestratorRuns ?? []).filter((s) =>
+        s.goal.toLowerCase().includes(q) || s.workspace.toLowerCase().includes(q))
+    : (orchestratorRuns ?? [])
 
   function startRename(c: Conversation) {
     cancelRef.current = false
@@ -204,6 +217,54 @@ export default function Sidebar({
         {conversations.length === 0 && <div className="conv-empty">No conversations yet</div>}
         {conversations.length > 0 && shown.length === 0 && (
           <div className="conv-empty">No conversations match “{query.trim()}”</div>
+        )}
+        {shownOrch.length > 0 && (
+          <>
+            <div className="conv-section">Orchestrator sessions</div>
+            {shownOrch.map((s) => (
+              <div
+                key={s.id}
+                className={`conv-item ${s.id === activeOrchestratorId && swarmActive ? 'active' : ''}`}
+                role="button"
+                tabIndex={0}
+                aria-current={s.id === activeOrchestratorId && swarmActive}
+                onClick={() => onSelectOrchestratorRun?.(s.id)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    onSelectOrchestratorRun?.(s.id)
+                  }
+                }}
+              >
+                <span className="conv-title" title={s.error || `${s.goal} — ${s.workspace}`}>
+                  🎯 <span className={`swarm-run-glyph ${s.status}`}>
+                    {s.status === 'running' ? '●'
+                      : s.status === 'success' ? '✓'
+                      : s.status === 'failed' ? '✗' : '■'}
+                  </span>{' '}
+                  {s.goal}
+                  {s.error && s.status !== 'success' && s.status !== 'stopped' && (
+                    <span className="conv-error-sub">{s.error}</span>
+                  )}
+                </span>
+                <button
+                  className="icon-btn conv-delete"
+                  title="Delete orchestrator session"
+                  aria-label={`Delete orchestrator session ${s.goal}`}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    if (confirm(`Delete orchestrator session "${s.goal}"?`)) {
+                      orchestratorDelete(s.id)
+                        .then(() => onOrchestratorRunDeleted?.(s.id))
+                        .catch((err) => alert(String(err)))
+                    }
+                  }}
+                >
+                  ✕
+                </button>
+              </div>
+            ))}
+          </>
         )}
         {shownRuns.length > 0 && (
           <>

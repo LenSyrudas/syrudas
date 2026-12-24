@@ -99,6 +99,55 @@ class SwarmChatRequest(BaseModel):
     coder_models: Optional[List[str]] = None
 
 
+class PickFolderRequest(BaseModel):
+    initial: Optional[str] = None
+
+
+def _choose_folder(initial: Optional[str] = None) -> Optional[str]:
+    """Open a native folder picker (pywebview in the app, tkinter in dev)."""
+    start = (initial or "").strip()
+    if start and not os.path.isdir(start):
+        start = os.path.dirname(start) if os.path.dirname(start) else ""
+    try:
+        import webview
+        windows = getattr(webview, "windows", None) or []
+        if windows:
+            dialog_type = getattr(
+                getattr(webview, "FileDialog", None), "FOLDER",
+                getattr(webview, "FOLDER_DIALOG", 20))
+            kwargs: dict = {"allow_multiple": False}
+            if start:
+                kwargs["directory"] = start
+            result = windows[0].create_file_dialog(dialog_type, **kwargs)
+            if result:
+                return result[0] if isinstance(result, (list, tuple)) else str(result)
+            return None
+    except Exception:
+        pass
+    try:
+        import tkinter as tk
+        from tkinter import filedialog
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            root.attributes("-topmost", True)
+        except Exception:
+            pass
+        try:
+            path = filedialog.askdirectory(initialdir=start or None)
+        finally:
+            root.destroy()
+        return path or None
+    except Exception:
+        return None
+
+
+@router.post("/pick-folder")
+def pick_folder(req: PickFolderRequest):
+    """Open the OS folder picker and return the chosen path (or null if cancelled)."""
+    return {"path": _choose_folder(req.initial)}
+
+
 def _swarm_path() -> str:
     return os.environ.get("SYRUDAS_SWARM_PATH", DEFAULT_SWARM_PATH)
 
