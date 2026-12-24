@@ -795,9 +795,12 @@ export default function SwarmView({
             </div>
             {agents.filter((a) => a !== 'coder').map((agent) => (
               <label key={agent}>
-                {AGENT_LABELS[agent] ?? agent}
+                {agent === 'planner' ? 'Swarm planner' : (AGENT_LABELS[agent] ?? agent)}
                 <select
                   value={agentModels[agent] ?? ''}
+                  title={agent === 'planner'
+                    ? "Model the swarm's PlannerAgent uses inside each run"
+                    : undefined}
                   onChange={(e) => {
                     markCustom()
                     const next = { ...agentModels, [agent]: e.target.value }
@@ -851,11 +854,12 @@ export default function SwarmView({
           </div>
         )}
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, padding: '0 0 6px' }}>
-          <span style={{ opacity: 0.7 }}>Planner</span>
+        <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, fontSize: 12, padding: '4px 0 6px' }}>
+          <span style={{ opacity: 0.7 }}>Orchestrator planner</span>
           <select
             value={plannerModel}
             disabled={unavailable || planBusy}
+            title="Model that splits your goal into tasks before the swarm starts"
             onChange={(e) => {
               setPlannerModel(e.target.value)
               localStorage.setItem('syrudas.plannerModel', e.target.value)
@@ -865,6 +869,9 @@ export default function SwarmView({
               <option key={m} value={m}>{m}</option>
             ))}
           </select>
+          <span style={{ opacity: 0.6 }}>
+            splits your goal into tasks before the swarm starts
+          </span>
         </div>
       </details>
       {orchNote && (

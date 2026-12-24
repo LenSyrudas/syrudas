@@ -179,8 +179,10 @@ jobs, and everything it writes lands in a folder you choose.
   task's workspace and text before starting. **Direct run** sends one task straight
   to the swarm without the orchestrator.
 - **Model settings & workspace override** (collapsed under Advanced): choose a
-  model profile, override individual role models, pick the planner model, or point
-  a run at a different workspace folder. Your picks are remembered in the browser.
+  model profile, override individual role models, pick the **Orchestrator planner**
+  (splits your goal into tasks before the swarm starts) or the **Swarm planner**
+  (the PlannerAgent inside each run), or point a run at a different workspace
+  folder. Your picks are remembered in the browser.
 - **Runs survive navigation.** Starting a task creates an entry in the
   sidebar's **Swarm runs** list — you can switch to another view or close the
   tab and the run keeps going; click the entry to reattach and watch it
