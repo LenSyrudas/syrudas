@@ -1,4 +1,5 @@
 """Route-level smoke tests for /api/orchestrator (no subprocesses)."""
+import json
 import sys
 from pathlib import Path
 
@@ -146,6 +147,62 @@ def test_delete_session_route(monkeypatch):
     resp = client.delete("/api/orchestrator/runs/o1")
     assert resp.status_code == 200
     assert resp.json()["ok"] is True
+
+
+def test_report_route_reads_report_json(tmp_path, monkeypatch):
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "report.json").write_text(
+        json.dumps({"success": True, "review": {"status": "approved"}}),
+        encoding="utf-8")
+    events = json.dumps({"type": "result", "success": True,
+                         "run_dir": str(run_dir)}) + "\n"
+
+    async def get(run_id):
+        return {"id": run_id, "events": events}
+
+    monkeypatch.setattr(orchestrator.db, "get_swarm_run", get)
+    client = TestClient(app, base_url="http://localhost")
+    resp = client.get("/api/swarm/runs/r1/report")
+    assert resp.status_code == 200
+    assert resp.json()["report"]["review"]["status"] == "approved"
+
+
+def test_save_memory_route(monkeypatch):
+    async def fake_save(project, workspace, content):
+        return {"workspace": "D:/projects/demo", "project_md": content,
+                "global_lessons": "", "sessions": []}
+
+    monkeypatch.setattr(orchestrator, "save_memory", fake_save)
+    client = TestClient(app, base_url="http://localhost")
+    resp = client.put("/api/orchestrator/memory",
+                      json={"project": "demo", "content": "remembered"})
+    assert resp.status_code == 200
+    assert resp.json()["project_md"] == "remembered"
+
+
+def test_task_action_route(monkeypatch):
+    async def fake_action(session_id, task_id, action):
+        return {"id": session_id, "status": "running",
+                "plan": {"tasks": [{"id": task_id, "status": "pending"}]}}
+
+    monkeypatch.setattr(orchestrator, "task_action", fake_action)
+    client = TestClient(app, base_url="http://localhost")
+    resp = client.post("/api/orchestrator/runs/o1/tasks/t2",
+                       json={"action": "skip"})
+    assert resp.status_code == 200
+    assert resp.json()["plan"]["tasks"][0]["status"] == "pending"
+
+
+def test_cleanup_history_route(monkeypatch):
+    async def fake_prune(days):
+        return {"swarm_runs": 1, "orchestrator_sessions": 2, "cutoff": "x"}
+
+    monkeypatch.setattr(orchestrator.db, "prune_old_runs", fake_prune)
+    client = TestClient(app, base_url="http://localhost")
+    resp = client.post("/api/swarm/history/cleanup", json={"days": 30})
+    assert resp.status_code == 200
+    assert resp.json()["orchestrator_sessions"] == 2
 
 
 def test_unknown_session_is_404(monkeypatch):

@@ -107,6 +107,14 @@ class OpenFolderRequest(BaseModel):
     path: str
 
 
+class OpenPathRequest(BaseModel):
+    path: str
+
+
+class CleanupRequest(BaseModel):
+    days: int = 30
+
+
 def _choose_folder(initial: Optional[str] = None) -> Optional[str]:
     """Open a native folder picker (pywebview in the app, tkinter in dev)."""
     start = (initial or "").strip()
@@ -152,6 +160,17 @@ def pick_folder(req: PickFolderRequest):
     return {"path": _choose_folder(req.initial)}
 
 
+def _open_target(target: Path) -> None:
+    if os.name == "nt":
+        os.startfile(str(target))  # type: ignore[attr-defined]
+    elif sys.platform == "darwin":
+        import subprocess
+        subprocess.Popen(["open", str(target)])
+    else:
+        import subprocess
+        subprocess.Popen(["xdg-open", str(target)])
+
+
 @router.post("/open-folder")
 def open_folder(req: OpenFolderRequest):
     """Open an existing project folder in the OS file manager."""
@@ -159,17 +178,30 @@ def open_folder(req: OpenFolderRequest):
     if not target.is_dir():
         raise HTTPException(404, "Folder does not exist")
     try:
-        if os.name == "nt":
-            os.startfile(str(target))  # type: ignore[attr-defined]
-        elif sys.platform == "darwin":
-            import subprocess
-            subprocess.Popen(["open", str(target)])
-        else:
-            import subprocess
-            subprocess.Popen(["xdg-open", str(target)])
+        _open_target(target)
     except Exception as exc:
         raise HTTPException(500, f"Could not open folder: {exc}")
     return {"ok": True}
+
+
+@router.post("/open-path")
+def open_path(req: OpenPathRequest):
+    """Open a file or folder with the OS default application."""
+    target = Path(req.path).expanduser()
+    if not target.exists():
+        raise HTTPException(404, "Path does not exist")
+    try:
+        _open_target(target)
+    except Exception as exc:
+        raise HTTPException(500, f"Could not open path: {exc}")
+    return {"ok": True}
+
+
+@router.post("/history/cleanup")
+async def cleanup_history(req: CleanupRequest):
+    """Delete terminal runs/sessions older than req.days."""
+    from .. import db
+    return await db.prune_old_runs(max(0, int(req.days)))
 
 
 def _swarm_path() -> str:
@@ -804,6 +836,39 @@ async def get_run(run_id: str):
     if not run:
         raise HTTPException(404, "Unknown swarm run")
     return run
+
+
+@router.get("/runs/{run_id}/report")
+async def get_report(run_id: str):
+    """Return the engine's report.json when available, else the final event."""
+    from .. import db
+    row = await db.get_swarm_run(run_id)
+    if not row:
+        raise HTTPException(404, "Unknown swarm run")
+    result = {}
+    for line in (row.get("events") or "").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(ev, dict) and ev.get("type") in ("result", "run_end"):
+            result = ev
+    report = None
+    run_dir = result.get("run_dir") if isinstance(result, dict) else None
+    if run_dir:
+        p = Path(run_dir) / "report.json"
+        try:
+            if p.is_file():
+                report = json.loads(p.read_text(encoding="utf-8",
+                                               errors="replace"))
+        except (OSError, ValueError):
+            report = None
+    if not isinstance(report, dict):
+        report = result if isinstance(result, dict) else {}
+    return {"run_id": run_id, "report": report}
 
 
 @router.post("/runs/{run_id}/stop")

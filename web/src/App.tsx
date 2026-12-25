@@ -260,6 +260,7 @@ function App() {
           if (id === activeOrchestratorId) setActiveOrchestratorId(null)
           refreshSwarmData()
         }}
+        onHistoryCleaned={refreshSwarmData}
       />
       <main className="main">
         {view === 'settings' ? (

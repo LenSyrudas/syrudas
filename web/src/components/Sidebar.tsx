@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { deleteConversation, orchestratorDelete, patchConversation, swarmDeleteRun } from '../api'
+import { deleteConversation, orchestratorDelete, patchConversation, swarmCleanup, swarmDeleteRun } from '../api'
 import type { OrchestratorSession, SwarmRunSummary } from '../api'
 import type { Conversation } from '../types'
 import { setAppearance, THEME_EVENT } from '../theme'
@@ -55,6 +55,7 @@ interface Props {
   activeOrchestratorId?: string | null
   onSelectOrchestratorRun?: (id: string) => void
   onOrchestratorRunDeleted?: (id: string) => void
+  onHistoryCleaned?: () => void
 }
 
 export default function Sidebar({
@@ -84,8 +85,12 @@ export default function Sidebar({
   activeOrchestratorId,
   onSelectOrchestratorRun,
   onOrchestratorRunDeleted,
+  onHistoryCleaned,
 }: Props) {
   const [query, setQuery] = useState('')
+  const [statusFilter, setStatusFilter] = useState<'all' | 'running' | 'success' | 'failed'>('all')
+  const [projectFilter, setProjectFilter] = useState('')
+  const [cleaning, setCleaning] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
   // Escape cancels via a flag the shared blur-commit handler reads, so both
@@ -96,16 +101,42 @@ export default function Sidebar({
   const shown = q
     ? conversations.filter((c) => c.title.toLowerCase().includes(q))
     : conversations
+  const projects = Array.from(new Set([
+    ...(orchestratorRuns ?? []).map((s) => s.workspace),
+    ...(swarmRuns ?? []).map((r) => r.workspace),
+  ].filter(Boolean)))
+  const matchesStatus = (status: string) => {
+    if (statusFilter === 'all') return true
+    if (statusFilter === 'running') return status === 'running'
+    if (statusFilter === 'success') return status === 'success'
+    return ['failed', 'stopped', 'timeout'].includes(status)
+  }
+  const matchesProject = (workspace: string) =>
+    !projectFilter || workspace === projectFilter
+  const baseRuns = (swarmRuns ?? []).filter(
+    (r) => matchesStatus(r.status) && matchesProject(r.workspace))
   const shownRuns = q
-    ? (swarmRuns ?? []).filter((r) => r.title.toLowerCase().includes(q))
-    : (swarmRuns ?? [])
+    ? baseRuns.filter((r) => r.title.toLowerCase().includes(q))
+    : baseRuns
+  const baseOrch = (orchestratorRuns ?? []).filter(
+    (s) => matchesStatus(s.status) && matchesProject(s.workspace))
   const shownOrch = q
-    ? (orchestratorRuns ?? []).filter((s) =>
+    ? baseOrch.filter((s) =>
         s.goal.toLowerCase().includes(q)
         || s.workspace.toLowerCase().includes(q)
         || (s.run_ids || []).some((id) =>
-          (swarmRuns ?? []).some((r) => r.id === id && r.title.toLowerCase().includes(q))))
-    : (orchestratorRuns ?? [])
+          baseRuns.some((r) => r.id === id && r.title.toLowerCase().includes(q))))
+    : baseOrch
+
+  function cleanupHistory() {
+    if (cleaning) return
+    if (!confirm('Delete finished swarm runs and orchestrator sessions older than 30 days?')) return
+    setCleaning(true)
+    swarmCleanup(30)
+      .then(() => onHistoryCleaned?.())
+      .catch((err) => alert(String(err)))
+      .finally(() => setCleaning(false))
+  }
   const shownRunIds = new Set(shownRuns.map((r) => r.id))
   const runsById = new Map((swarmRuns ?? []).map((r) => [r.id, r]))
   const childRunIds = new Set((orchestratorRuns ?? []).flatMap((s) => s.run_ids || []))
@@ -192,6 +223,45 @@ export default function Sidebar({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
+        )}
+        {((swarmRuns?.length ?? 0) > 0 || (orchestratorRuns?.length ?? 0) > 0) && (
+          <div className="sidebar-run-filters">
+            <div className="sidebar-status-filter">
+              {(['all', 'running', 'success', 'failed'] as const).map((f) => (
+                <button
+                  key={f}
+                  type="button"
+                  className={`chip ${statusFilter === f ? 'chip-active' : ''}`}
+                  onClick={() => setStatusFilter(f)}
+                >
+                  {f === 'all' ? 'All' : f === 'running' ? 'Running' : f === 'success' ? 'Done' : 'Failed'}
+                </button>
+              ))}
+            </div>
+            <div className="sidebar-filter-row">
+              <select
+                value={projectFilter}
+                aria-label="Filter runs by project"
+                onChange={(e) => setProjectFilter(e.target.value)}
+              >
+                <option value="">All projects</option>
+                {projects.map((p) => (
+                  <option key={p} value={p}>
+                    {p.split(/[\\/]/).filter(Boolean).slice(-1)[0] || p}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className="btn btn-compact"
+                disabled={cleaning}
+                onClick={cleanupHistory}
+                title="Delete finished runs and sessions older than 30 days"
+              >
+                {cleaning ? '…' : 'Clean old'}
+              </button>
+            </div>
+          </div>
         )}
       </div>
       <nav className="conv-list">

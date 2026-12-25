@@ -612,6 +612,24 @@ export const swarmOpenFolder = (path: string) =>
     body: JSON.stringify({ path }),
   }).then((r) => json<{ ok: boolean }>(r))
 
+export const swarmOpenPath = (path: string) =>
+  fetch('/api/swarm/open-path', {
+    method: 'POST',
+    headers: jsonHeaders,
+    body: JSON.stringify({ path }),
+  }).then((r) => json<{ ok: boolean }>(r))
+
+export const swarmReport = (id: string) =>
+  fetch(`/api/swarm/runs/${id}/report`).then((r) =>
+    json<{ run_id: string; report: Record<string, unknown> }>(r))
+
+export const swarmCleanup = (days = 30) =>
+  fetch('/api/swarm/history/cleanup', {
+    method: 'POST',
+    headers: jsonHeaders,
+    body: JSON.stringify({ days }),
+  }).then((r) => json<{ swarm_runs: number; orchestrator_sessions: number; cutoff: string }>(r))
+
 // --- top-level orchestrator ---
 
 export interface OrchestratorTask {
@@ -770,6 +788,7 @@ export const orchestratorRetry = (id: string) =>
 export interface OrchestratorMemory {
   workspace: string
   project_md: string
+  global_lessons: string
   sessions: {
     id: string
     goal: string
@@ -788,6 +807,35 @@ export const orchestratorMemory = (project?: string, workspace?: string) => {
   return fetch(`/api/orchestrator/memory?${params.toString()}`)
     .then((r) => json<OrchestratorMemory>(r))
 }
+
+export const orchestratorSaveMemory = (
+  project: string | undefined,
+  workspace: string | undefined,
+  content: string,
+) =>
+  fetch('/api/orchestrator/memory', {
+    method: 'PUT',
+    headers: jsonHeaders,
+    body: JSON.stringify({ project, workspace, content }),
+  }).then((r) => json<OrchestratorMemory>(r))
+
+export const orchestratorSaveLessons = (content: string) =>
+  fetch('/api/orchestrator/lessons', {
+    method: 'PUT',
+    headers: jsonHeaders,
+    body: JSON.stringify({ content }),
+  }).then((r) => json<{ content: string }>(r))
+
+export const orchestratorTaskAction = (
+  sessionId: string,
+  taskId: string,
+  action: 'skip' | 'retry' | 'cancel',
+) =>
+  fetch(`/api/orchestrator/runs/${sessionId}/tasks/${encodeURIComponent(taskId)}`, {
+    method: 'POST',
+    headers: jsonHeaders,
+    body: JSON.stringify({ action }),
+  }).then((r) => json<OrchestratorSession>(r))
 
 export const orchestratorResolve = (project?: string, workspace?: string) => {
   const params = new URLSearchParams()

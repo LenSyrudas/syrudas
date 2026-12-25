@@ -59,8 +59,27 @@ async def resolve(project: Optional[str] = None, workspace: Optional[str] = None
 @router.get("/memory")
 async def project_memory(project: Optional[str] = None,
                          workspace: Optional[str] = None):
-    """Return the project's remembered notes and prior sessions."""
+    """Return the project's remembered notes, prior sessions and lessons."""
     return await orchestrator.memory(project, workspace)
+
+
+class MemoryBody(BaseModel):
+    project: Optional[str] = None
+    workspace: Optional[str] = None
+    content: str = ""
+
+
+@router.put("/memory")
+async def save_project_memory(body: MemoryBody):
+    """Write (or clear) the project's PROJECT.md memory file."""
+    return await orchestrator.save_memory(body.project, body.workspace,
+                                          body.content)
+
+
+@router.put("/lessons")
+async def save_lessons(body: MemoryBody):
+    """Save the global lessons injected into future orchestrator planning."""
+    return orchestrator.save_global_lessons(body.content)
 
 
 @router.post("/plan")
@@ -117,6 +136,16 @@ async def stop_run(session_id: str):
 @router.post("/runs/{session_id}/retry")
 async def retry_run(session_id: str):
     session = await orchestrator.retry(session_id)
+    return session
+
+
+class TaskActionBody(BaseModel):
+    action: str
+
+
+@router.post("/runs/{session_id}/tasks/{task_id}")
+async def task_action(session_id: str, task_id: str, body: TaskActionBody):
+    session = await orchestrator.task_action(session_id, task_id, body.action)
     return session
 
 

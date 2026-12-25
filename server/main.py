@@ -1,5 +1,6 @@
 """Syrudas AI - self-hosted AI workspace with pluggable model providers."""
 import logging
+import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -54,6 +55,14 @@ async def lifespan(app: FastAPI):
     from .routes.swarm import reconcile_orphan_runs
     await reconcile_orphan_runs()
     await db.reconcile_orchestrator_runs()
+    # Keep history bounded: terminal runs older than the retention window are
+    # pruned on startup (SYRUDAS_HISTORY_RETENTION_DAYS, default 30).
+    try:
+        days = int(os.environ.get("SYRUDAS_HISTORY_RETENTION_DAYS", "30"))
+        if days > 0:
+            await db.prune_old_runs(days)
+    except Exception:
+        pass
     # bring the swarm's model server up with the app (no-op when already
     # running; never blocks startup)
     from .model_loader import ensure_model_loader

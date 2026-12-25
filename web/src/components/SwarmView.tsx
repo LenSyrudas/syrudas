@@ -1,5 +1,27 @@
 import { useEffect, useRef, useState } from 'react'
-import { swarmChat, swarmModels, swarmRun, swarmRuns, swarmStatus, swarmStopRun, swarmPickFolder, swarmOpenFolder, orchestratorStart, orchestratorLaunch, orchestratorPlan, orchestratorRun, orchestratorRuns, orchestratorResolve, orchestratorMemory, orchestratorRetry, orchestratorStop, type SwarmProfile, type OrchestratorTask, type OrchestratorPlan, type OrchestratorSession, type OrchestratorMemory } from '../api'
+import { swarmChat, swarmModels, swarmRun, swarmRuns, swarmStatus, swarmStopRun, swarmPickFolder, swarmOpenFolder, swarmOpenPath, swarmReport, loaderStatus, startBackend, orchestratorStart, orchestratorLaunch, orchestratorPlan, orchestratorRun, orchestratorRuns, orchestratorResolve, orchestratorMemory, orchestratorSaveMemory, orchestratorSaveLessons, orchestratorRetry, orchestratorTaskAction, orchestratorStop, type SwarmProfile, type OrchestratorTask, type OrchestratorPlan, type OrchestratorSession, type OrchestratorMemory, type LoaderStatus } from '../api'
+
+interface RunReport {
+  success?: boolean
+  error?: string
+  review?: {
+    status?: string
+    issues?: { severity?: string; file?: string; description?: string; suggestion?: string }[]
+    recommendations?: string[]
+  }
+  tests?: { status?: string; command?: string; exit_code?: number; output?: string }
+  evidence?: { success?: boolean; unresolved_risks?: string[] }
+  files_written?: { path?: string; action?: string; bytes?: number }[]
+  build?: { status?: string; artifact?: string }
+  explore?: { status?: string; output?: string }
+}
+
+const GOAL_TEMPLATES = [
+  { label: 'Web app', text: 'Build a small web app for this project with a clean UI and working core flow.' },
+  { label: 'Fix & test', text: 'Add missing tests, fix every failing test, and make the build pass.' },
+  { label: 'Refactor', text: 'Refactor the code for clarity and modularity without changing behaviour.' },
+  { label: 'README', text: 'Write a clear README with quick start, usage and development notes.' },
+]
 
 // One line of the swarm CLI's NDJSON stream. The swarm emits its own event
 // names; we only special-case the ones the UI renders distinctly and dim the
@@ -283,9 +305,28 @@ export default function SwarmView({
     attempts: number
     run_ids: string[]
     status: string
+    error: string
   } | null>(null)
   const [orchTasks, setOrchTasks] = useState<OrchestratorTask[]>([])
   const [retrying, setRetrying] = useState(false)
+  const [taskBusy, setTaskBusy] = useState<string | null>(null)
+  const [report, setReport] = useState<RunReport | null>(null)
+  const [reportTick, setReportTick] = useState(0)
+  const [runWorkspace, setRunWorkspace] = useState('')
+  const [editingMemory, setEditingMemory] = useState(false)
+  const [memoryDraft, setMemoryDraft] = useState('')
+  const [lessonsDraft, setLessonsDraft] = useState('')
+  const [memoryBusy, setMemoryBusy] = useState(false)
+  const [loader, setLoader] = useState<LoaderStatus | null>(null)
+  const [preloading, setPreloading] = useState(false)
+  const [loaderNote, setLoaderNote] = useState('')
+  const [maxRuns, setMaxRuns] = useState(() => Number(localStorage.getItem('syrudas.maxRuns') ?? '2') || 2)
+  const [maxTotalRuns, setMaxTotalRuns] = useState(() => Number(localStorage.getItem('syrudas.maxTotalRuns') ?? '6') || 6)
+  const [maxSeconds, setMaxSeconds] = useState(() => Number(localStorage.getItem('syrudas.maxSeconds') ?? '3600') || 3600)
+  const [soundEnabled, setSoundEnabled] = useState(
+    () => localStorage.getItem('syrudas.notifySound') !== '0',
+  )
+  const [toast, setToast] = useState<{ text: string; kind: 'ok' | 'err' } | null>(null)
   const [modelsFetched, setModelsFetched] = useState(false)
   const startedAtRef = useRef<number | null>(null)
   const notifiedRef = useRef<Set<string>>(new Set())
@@ -322,6 +363,41 @@ export default function SwarmView({
     })
   }
 
+  function playChime() {
+    if (!soundEnabled) return
+    try {
+      const Ctor = window.AudioContext
+        || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+      if (!Ctor) return
+      const ctx = new Ctor()
+      const osc = ctx.createOscillator()
+      const gain = ctx.createGain()
+      osc.type = 'sine'
+      osc.frequency.value = 880
+      gain.gain.setValueAtTime(0.0001, ctx.currentTime)
+      gain.gain.exponentialRampToValueAtTime(0.08, ctx.currentTime + 0.02)
+      gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.35)
+      osc.connect(gain)
+      gain.connect(ctx.destination)
+      osc.start()
+      osc.stop(ctx.currentTime + 0.4)
+      window.setTimeout(() => { void ctx.close().catch(() => {}) }, 600)
+    } catch {
+      // sound is optional
+    }
+  }
+
+  function showToast(text: string, kind: 'ok' | 'err' = 'ok') {
+    setToast({ text, kind })
+    window.setTimeout(() => setToast(null), 5000)
+  }
+
+  function notifyDone(title: string, body: string, ok: boolean) {
+    notifyUser(title, body)
+    playChime()
+    showToast(`${ok ? '✓' : '✗'} ${title}${body ? ` — ${body}` : ''}`, ok ? 'ok' : 'err')
+  }
+
   function applySession(s: OrchestratorSession) {
     setOrchDetails({
       id: s.id,
@@ -330,6 +406,7 @@ export default function SwarmView({
       attempts: s.attempts,
       run_ids: s.run_ids || [],
       status: s.status,
+      error: s.error || '',
     })
     const maxRuns = Number(s.plan?.max_runs ?? 2)
     const tasks = s.plan?.tasks ?? []
@@ -504,6 +581,59 @@ export default function SwarmView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resolvedProject?.workspace, memoryTick])
 
+  useEffect(() => {
+    if (memoryInfo) {
+      setMemoryDraft(memoryInfo.project_md || '')
+      setLessonsDraft(memoryInfo.global_lessons || '')
+    }
+  }, [memoryInfo?.project_md, memoryInfo?.global_lessons])
+
+  useEffect(() => {
+    loaderStatus().then(setLoader).catch(() => setLoader(null))
+  }, [])
+
+  useEffect(() => {
+    const proj = project.trim()
+    if (!proj || profiles.length === 0) return
+    try {
+      const map = JSON.parse(localStorage.getItem('syrudas.projectProfiles') ?? '{}') as Record<string, string>
+      const saved = map[proj]
+      if (saved && saved !== profileId && profiles.some((p) => p.id === saved)) {
+        const profile = profiles.find((p) => p.id === saved)
+        if (profile) {
+          setProfileId(saved)
+          setAgentModels({ ...profile.agent_models })
+          setCoderModels([...profile.coder_models])
+          localStorage.setItem('syrudas.swarmModelProfile', saved)
+          localStorage.setItem('syrudas.swarmAgentModels', JSON.stringify(profile.agent_models))
+          localStorage.setItem('syrudas.swarmCoderModels', JSON.stringify(profile.coder_models))
+        }
+      }
+    } catch {
+      // ignore malformed local settings
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project, profiles])
+
+  // Load the selected run's report (review issues, tests, evidence, artifacts).
+  useEffect(() => {
+    if (!runId) {
+      setReport(null)
+      return
+    }
+    let cancelled = false
+    swarmReport(runId)
+      .then((res) => {
+        if (!cancelled) setReport((res.report || null) as unknown as RunReport | null)
+      })
+      .catch(() => {
+        if (!cancelled) setReport(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [runId, reportTick])
+
   // Load a persisted orchestrator session selected in the sidebar.
   useEffect(() => {
     if (!orchestratorId) return
@@ -602,12 +732,14 @@ export default function SwarmView({
         result: success ? '✅ PASS' : '❌ FAIL',
         duration: duration !== undefined ? `${duration}s` : s.duration,
       }))
+      setReportTick((n) => n + 1)
       if (!notifiedRef.current.has('run')) {
         notifiedRef.current.add('run')
-        notifyUser(
+        notifyDone(
           success ? 'Swarm run finished' : 'Swarm run failed',
           success ? 'The run completed successfully.'
             : String(pick(ev, 'error') || 'The run ended with an error.'),
+          success,
         )
       }
     } else if (type === 'result') {
@@ -625,11 +757,13 @@ export default function SwarmView({
         review: res.review?.status ?? s.review,
         tests: res.tests?.status ?? s.tests,
       }))
+      setReportTick((n) => n + 1)
       if (!notifiedRef.current.has('run')) {
         notifiedRef.current.add('run')
-        notifyUser(
+        notifyDone(
           res.success ? 'Swarm run finished' : 'Swarm run failed',
           res.success ? 'The run completed successfully.' : 'The run ended with an error.',
+          Boolean(res.success),
         )
       }
     }
@@ -645,6 +779,8 @@ export default function SwarmView({
     setAgentInfos(idleAgents())
     setStats(EMPTY_STATS)
     setError('')
+    setReport(null)
+    setRunWorkspace('')
   }
 
   // Load a persisted run selected in the sidebar. Completed runs replay once;
@@ -668,6 +804,7 @@ export default function SwarmView({
         const run = await swarmRun(runId)
         if (cancelled) return
         if (replayed === 0) resetBoard()
+        setRunWorkspace(run.workspace || '')
         const lines = run.events.split('\n').filter(Boolean)
         for (; replayed < lines.length; replayed++) {
           try {
@@ -731,6 +868,16 @@ export default function SwarmView({
     localStorage.setItem('syrudas.swarmModelProfile', id)
     localStorage.setItem('syrudas.swarmAgentModels', JSON.stringify(nextAgents))
     localStorage.setItem('syrudas.swarmCoderModels', JSON.stringify(nextCoders))
+    const proj = project.trim()
+    if (proj) {
+      try {
+        const map = JSON.parse(localStorage.getItem('syrudas.projectProfiles') ?? '{}') as Record<string, string>
+        map[proj] = id
+        localStorage.setItem('syrudas.projectProfiles', JSON.stringify(map))
+      } catch {
+        // ignore malformed local settings
+      }
+    }
   }
 
   async function send(override?: string) {
@@ -860,6 +1007,125 @@ export default function SwarmView({
     }
   }
 
+  async function taskAction(taskId: string, action: 'skip' | 'retry' | 'cancel') {
+    const sid = orchDetails?.id || orchSessionId || orchestratorId
+    if (!sid || taskBusy) return
+    setTaskBusy(taskId)
+    setError('')
+    try {
+      const session = await orchestratorTaskAction(sid, taskId, action)
+      applySession(session)
+      onOrchestratorStarted?.(session.id)
+      if (session.current_run_id) onRunStarted?.(session.current_run_id)
+      onRunsChanged?.()
+    } catch (e) {
+      setError(String(e))
+    } finally {
+      setTaskBusy(null)
+    }
+  }
+
+  async function openPath(path: string) {
+    try {
+      await swarmOpenPath(path)
+    } catch (e) {
+      setError(String(e))
+    }
+  }
+
+  async function saveProjectMemory() {
+    if (memoryBusy) return
+    setMemoryBusy(true)
+    try {
+      const m = await orchestratorSaveMemory(
+        project.trim() || undefined,
+        workspace.trim() || undefined,
+        memoryDraft,
+      )
+      setMemoryInfo(m)
+      setMemoryTick((n) => n + 1)
+      setEditingMemory(false)
+      showToast('✓ Project memory saved')
+    } catch (e) {
+      setError(String(e))
+    } finally {
+      setMemoryBusy(false)
+    }
+  }
+
+  async function clearProjectMemory() {
+    if (memoryBusy) return
+    if (!confirm('Clear PROJECT.md memory for this project?')) return
+    setMemoryBusy(true)
+    try {
+      const m = await orchestratorSaveMemory(
+        project.trim() || undefined,
+        workspace.trim() || undefined,
+        '',
+      )
+      setMemoryInfo(m)
+      setMemoryDraft('')
+      setMemoryTick((n) => n + 1)
+      showToast('✓ Project memory cleared')
+    } catch (e) {
+      setError(String(e))
+    } finally {
+      setMemoryBusy(false)
+    }
+  }
+
+  async function saveLessons() {
+    if (memoryBusy) return
+    setMemoryBusy(true)
+    try {
+      const res = await orchestratorSaveLessons(lessonsDraft)
+      setMemoryInfo((prev) => prev ? { ...prev, global_lessons: res.content } : prev)
+      showToast('✓ Global lessons saved')
+    } catch (e) {
+      setError(String(e))
+    } finally {
+      setMemoryBusy(false)
+    }
+  }
+
+  async function preloadModels() {
+    if (preloading) return
+    setPreloading(true)
+    setLoaderNote('Checking model loader…')
+    try {
+      const st = await loaderStatus()
+      setLoader(st)
+      const targets = missingProfileModels.filter((m) =>
+        (st.backends || []).some((b) => b.id === m))
+      if (targets.length === 0) {
+        setLoaderNote(st.state === 'ok'
+          ? 'All selected models are already served.'
+          : `Loader state: ${st.state}${st.error ? ` (${st.error})` : ''}`)
+        return
+      }
+      for (const id of targets) {
+        try {
+          await startBackend(id)
+        } catch {
+          // one failed backend must not block the others
+        }
+      }
+      setLoaderNote(`Requested start for ${targets.length} model(s); they load in the background.`)
+      try {
+        const m = await swarmModels()
+        setModels(m.models)
+        setModelsFetched(true)
+      } catch {
+        // keep previous model list
+      }
+      setLoader(await loaderStatus().catch(() => st))
+    } catch (e) {
+      setLoaderNote(String(e))
+    } finally {
+      setPreloading(false)
+    }
+  }
+
   async function orchestrate() {
     const msg = message.trim()
     const proj = project.trim()
@@ -882,10 +1148,12 @@ export default function SwarmView({
         proj,
         workspace.trim() || undefined,
         profileId,
-        2,
+        maxRuns,
         agentModels,
         coderModels,
         plannerModel,
+        maxTotalRuns,
+        maxSeconds,
       )
       notifiedRef.current.delete(session.id)
       applySession(session)
@@ -915,7 +1183,7 @@ export default function SwarmView({
         msg,
         workspace.trim() || undefined,
         profileId,
-        2,
+        maxRuns,
         agentModels,
         coderModels,
         plannerModel,
@@ -942,6 +1210,69 @@ export default function SwarmView({
       : prev)
   }
 
+  function addPreviewTask() {
+    setPlanPreview((prev) => {
+      if (!prev) return prev
+      const ids = new Set(prev.tasks.map((t) => t.id))
+      let n = prev.tasks.length + 1
+      while (ids.has(`t${n}`)) n += 1
+      const id = `t${n}`
+      return {
+        ...prev,
+        tasks: [...prev.tasks, {
+          id,
+          title: 'New task',
+          workspace: prev.workspace,
+          profile_id: prev.profile_id,
+          task: '',
+          original_task: '',
+          depends_on: [],
+          status: 'pending',
+          run_id: null,
+          attempts: 0,
+          error: '',
+        }],
+      }
+    })
+  }
+
+  function removePreviewTask(id: string) {
+    setPlanPreview((prev) => prev ? {
+      ...prev,
+      tasks: prev.tasks
+        .filter((t) => t.id !== id)
+        .map((t) => ({ ...t, depends_on: (t.depends_on || []).filter((d) => d !== id) })),
+    } : prev)
+  }
+
+  function movePreviewTask(id: string, delta: number) {
+    setPlanPreview((prev) => {
+      if (!prev) return prev
+      const idx = prev.tasks.findIndex((t) => t.id === id)
+      const next = idx + delta
+      if (idx < 0 || next < 0 || next >= prev.tasks.length) return prev
+      const tasks = [...prev.tasks]
+      ;[tasks[idx], tasks[next]] = [tasks[next], tasks[idx]]
+      return { ...prev, tasks }
+    })
+  }
+
+  function togglePreviewDep(id: string, depId: string) {
+    setPlanPreview((prev) => prev ? {
+      ...prev,
+      tasks: prev.tasks.map((t) => {
+        if (t.id !== id) return t
+        const deps = t.depends_on || []
+        return {
+          ...t,
+          depends_on: deps.includes(depId)
+            ? deps.filter((d) => d !== depId)
+            : [...deps, depId],
+        }
+      }),
+    } : prev)
+  }
+
   async function approvePlan() {
     const plan = planPreview
     const msg = message.trim()
@@ -958,14 +1289,14 @@ export default function SwarmView({
         msg,
         workspace.trim() || undefined,
         profileId,
-        2,
+        maxRuns,
         agentModels,
         coderModels,
         true,
         plannerModel,
         { summary: plan.summary, tasks: plan.tasks },
-        6,
-        3600,
+        maxTotalRuns,
+        maxSeconds,
         proj || undefined,
       )
       setPlanPreview(null)
@@ -1000,11 +1331,13 @@ export default function SwarmView({
         } else {
           if (!notifiedRef.current.has(s.id)) {
             notifiedRef.current.add(s.id)
-            notifyUser(
+            notifyDone(
               `Orchestrator ${s.status}`,
               s.goal + (s.error ? ` — ${s.error}` : ''),
+              s.status === 'success',
             )
             setMemoryTick((n) => n + 1)
+            setReportTick((n) => n + 1)
           }
           setOrchSessionId(null)
         }
@@ -1182,13 +1515,13 @@ export default function SwarmView({
           )}
         </div>
 
-        {memoryInfo && (memoryInfo.project_md || memoryInfo.sessions.length > 0) && (
+        {(memoryInfo || resolvedProject?.workspace) && (
           <details className="swarm-memory">
             <summary>
-              Project memory — {memoryInfo.sessions.length} prior session(s)
-              {memoryInfo.project_md ? ' · PROJECT.md' : ''}
+              Project memory{memoryInfo ? ` — ${memoryInfo.sessions.length} prior session(s)` : ''}
+              {memoryInfo?.project_md ? ' · PROJECT.md' : ''}
             </summary>
-            {memoryInfo.sessions.length > 0 && (
+            {memoryInfo && memoryInfo.sessions.length > 0 && (
               <ul className="swarm-memory-sessions">
                 {memoryInfo.sessions.map((s) => (
                   <li key={s.id}>
@@ -1197,9 +1530,61 @@ export default function SwarmView({
                 ))}
               </ul>
             )}
-            {memoryInfo.project_md && (
-              <pre className="swarm-memory-md">{memoryInfo.project_md.slice(0, 1500)}</pre>
+            {editingMemory ? (
+              <div className="swarm-memory-edit">
+                <textarea
+                  value={memoryDraft}
+                  rows={8}
+                  placeholder="PROJECT.md — project notes, decisions, gotchas…"
+                  onChange={(e) => setMemoryDraft(e.target.value)}
+                />
+                <div className="swarm-launch-actions">
+                  <button className="btn btn-primary" disabled={memoryBusy} onClick={() => void saveProjectMemory()}>
+                    Save memory
+                  </button>
+                  <button
+                    className="btn"
+                    disabled={memoryBusy}
+                    onClick={() => {
+                      setEditingMemory(false)
+                      setMemoryDraft(memoryInfo?.project_md || '')
+                    }}
+                  >
+                    Cancel
+                  </button>
+                  <button className="btn btn-danger" disabled={memoryBusy} onClick={() => void clearProjectMemory()}>
+                    Clear
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <>
+                {memoryInfo?.project_md ? (
+                  <pre className="swarm-memory-md">{memoryInfo.project_md.slice(0, 1500)}</pre>
+                ) : (
+                  <div className="swarm-field-hint">
+                    No PROJECT.md yet — agents will start writing it after the first run.
+                  </div>
+                )}
+                <button type="button" className="btn btn-compact" onClick={() => setEditingMemory(true)}>
+                  Edit memory
+                </button>
+              </>
             )}
+            <div className="swarm-lessons">
+              <label>
+                Global lessons (applied to all projects)
+                <textarea
+                  value={lessonsDraft}
+                  rows={3}
+                  placeholder="Lessons that should guide every orchestrator plan…"
+                  onChange={(e) => setLessonsDraft(e.target.value)}
+                />
+              </label>
+              <button type="button" className="btn btn-compact" disabled={memoryBusy} onClick={() => void saveLessons()}>
+                Save lessons
+              </button>
+            </div>
           </details>
         )}
 
@@ -1236,6 +1621,22 @@ export default function SwarmView({
                     onClick={() => setMessage(g)}
                   >
                     {g.length > 30 ? `${g.slice(0, 30)}…` : g}
+                  </button>
+                ))}
+              </div>
+            )}
+            {message.trim() === '' && (
+              <div className="swarm-recent-projects">
+                <span>Examples:</span>
+                {GOAL_TEMPLATES.map((t) => (
+                  <button
+                    key={t.label}
+                    type="button"
+                    className="chip"
+                    title={t.text}
+                    onClick={() => setMessage(t.text)}
+                  >
+                    {t.label}
                   </button>
                 ))}
               </div>
@@ -1291,9 +1692,30 @@ export default function SwarmView({
           {error && <span className="form-error">⚠ {error}</span>}
         </div>
 
-        {status?.available && modelsFetched && models.length === 0 && (
+        {status?.available && (
+          (modelsFetched && models.length === 0)
+          || missingProfileModels.length > 0
+          || Boolean(loaderNote)
+          || Boolean(loader && loader.state !== 'ok' && loader.state !== 'starting')
+        ) && (
           <div className="swarm-note swarm-warn">
-            No models reported by the swarm backend — start the model loader before running.
+            {modelsFetched && models.length === 0
+              ? 'No models reported by the swarm backend — start the model loader before running.'
+              : missingProfileModels.length > 0
+                ? `Models not currently served: ${missingProfileModels.join(', ')}.`
+                : `Model loader: ${loader?.state ?? 'unknown'}.`}
+            {missingProfileModels.length > 0 && (
+              <button
+                type="button"
+                className="btn btn-compact"
+                disabled={preloading}
+                onClick={() => void preloadModels()}
+                title="Start the loader backends for the selected profile"
+              >
+                {preloading ? 'Starting…' : 'Preload models'}
+              </button>
+            )}
+            {loaderNote && <span> {loaderNote}</span>}
           </div>
         )}
 
@@ -1309,28 +1731,76 @@ export default function SwarmView({
             )}
           </div>
         )}
+        {orchDetails?.status === 'failed' && /restart/i.test(orchDetails.error || '') && (
+          <div className="swarm-note swarm-warn">
+            This session was interrupted by an app restart. Use Retry failed tasks to continue.
+          </div>
+        )}
 
         {planPreview ? (
           <div className="swarm-plan-preview">
             <div className="swarm-plan-title">Plan: {planPreview.summary}</div>
-            {planPreview.tasks.map((t) => (
+            {planPreview.tasks.map((t, idx) => (
               <div key={t.id} className="swarm-plan-task">
-                <div>
-                  <strong>{t.title}</strong>{' '}
-                  <span style={{ opacity: 0.7 }}>{t.profile_id}{t.depends_on?.length ? ` · after ${t.depends_on.join(',')}` : ''}</span>
+                <div className="swarm-plan-task-head">
+                  <input
+                    className="swarm-plan-title-input"
+                    value={t.title}
+                    aria-label="Task title"
+                    onChange={(e) => editPreviewTask(t.id, { title: e.target.value })}
+                  />
+                  <button type="button" className="chip" title="Move up" disabled={idx === 0} onClick={() => movePreviewTask(t.id, -1)}>↑</button>
+                  <button type="button" className="chip" title="Move down" disabled={idx === planPreview.tasks.length - 1} onClick={() => movePreviewTask(t.id, 1)}>↓</button>
+                  <button type="button" className="chip" title="Remove task" onClick={() => removePreviewTask(t.id)}>✕</button>
                 </div>
-                <input
-                  value={t.workspace}
-                  onChange={(e) => editPreviewTask(t.id, { workspace: e.target.value })}
-                />
+                <div className="swarm-plan-meta">
+                  <label>
+                    Profile
+                    <select
+                      value={t.profile_id}
+                      onChange={(e) => editPreviewTask(t.id, { profile_id: e.target.value })}
+                    >
+                      {profiles.map((p) => (
+                        <option key={p.id} value={p.id}>{p.name}</option>
+                      ))}
+                      {!profiles.some((p) => p.id === t.profile_id) && (
+                        <option value={t.profile_id}>{t.profile_id}</option>
+                      )}
+                    </select>
+                  </label>
+                  <label>
+                    Workspace
+                    <input
+                      value={t.workspace}
+                      onChange={(e) => editPreviewTask(t.id, { workspace: e.target.value })}
+                    />
+                  </label>
+                </div>
                 <textarea
                   value={t.task ?? t.original_task ?? ''}
                   rows={2}
+                  placeholder="What should this task do?"
                   onChange={(e) => editPreviewTask(t.id, { task: e.target.value })}
                 />
+                {planPreview.tasks.length > 1 && (
+                  <div className="swarm-plan-deps">
+                    <span>Depends on:</span>
+                    {planPreview.tasks.filter((other) => other.id !== t.id).map((other) => (
+                      <label key={other.id} className="swarm-plan-dep">
+                        <input
+                          type="checkbox"
+                          checked={(t.depends_on || []).includes(other.id)}
+                          onChange={() => togglePreviewDep(t.id, other.id)}
+                        />
+                        {other.title || other.id}
+                      </label>
+                    ))}
+                  </div>
+                )}
               </div>
             ))}
             <div className="swarm-launch-actions">
+              <button type="button" className="btn" disabled={planBusy} onClick={addPreviewTask}>+ Add task</button>
               <button className="btn btn-primary" disabled={planBusy} onClick={() => void approvePlan()}>
                 Approve &amp; run
               </button>
@@ -1348,11 +1818,22 @@ export default function SwarmView({
                 title={t.workspace}
                 onClick={() => { if (t.run_id) onRunStarted?.(t.run_id) }}
               >
-                {t.status === 'success' ? '✓' : t.status === 'failed' ? '✗' : t.status === 'running' ? '●' : '○'}{' '}
-                {t.title}
-                {t.attempts > 1 ? ` (try ${t.attempts})` : ''}
-                {t.status === 'failed' && t.error ? ` — ${t.error}` : ''}
-                {t.run_id ? ' ↗' : ''}
+                <span>
+                  {t.status === 'success' ? '✓' : t.status === 'failed' ? '✗' : t.status === 'running' ? '●' : '○'}{' '}
+                  {t.title}
+                  {t.attempts > 1 ? ` (try ${t.attempts})` : ''}
+                  {t.status === 'failed' && t.error ? ` — ${t.error}` : ''}
+                  {t.run_id ? ' ↗' : ''}
+                </span>
+                {t.status === 'pending' && (
+                  <button type="button" className="chip swarm-task-action" disabled={taskBusy === t.id} onClick={(e) => { e.stopPropagation(); void taskAction(t.id, 'skip') }} title="Skip this task">Skip</button>
+                )}
+                {(t.status === 'failed' || t.status === 'stopped' || t.status === 'skipped') && (
+                  <button type="button" className="chip swarm-task-action" disabled={taskBusy === t.id} onClick={(e) => { e.stopPropagation(); void taskAction(t.id, 'retry') }} title="Retry this task">Retry</button>
+                )}
+                {(t.status === 'running' || t.status === 'pending') && (
+                  <button type="button" className="chip swarm-task-action" disabled={taskBusy === t.id} onClick={(e) => { e.stopPropagation(); void taskAction(t.id, 'cancel') }} title="Cancel this task">Cancel</button>
+                )}
               </div>
             ))}
           </div>
@@ -1380,6 +1861,77 @@ export default function SwarmView({
               </span>
             )}
           </div>
+        )}
+
+        {report && (
+          <details className="swarm-report">
+            <summary>
+              Run report — {report.success === false ? 'failed' : report.success === true ? 'success' : 'summary'}
+            </summary>
+            {report.error && <div className="swarm-warn">{report.error}</div>}
+            {report.review && (
+              <div className="swarm-report-section">
+                <strong>Review:</strong> {report.review.status ?? '—'}
+                {report.review.issues && report.review.issues.length > 0 && (
+                  <ul>
+                    {report.review.issues.map((issue, i) => (
+                      <li key={i}>
+                        [{issue.severity ?? '?'}] {issue.file ?? ''}: {issue.description ?? ''}
+                        {issue.suggestion ? ` — Fix: ${issue.suggestion}` : ''}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+            {report.tests && (
+              <div className="swarm-report-section">
+                <strong>Tests:</strong> {report.tests.status ?? '—'}
+                {report.tests.command && <code> {report.tests.command}</code>}
+                {report.tests.output && (
+                  <pre className="swarm-memory-md">{report.tests.output.slice(-2000)}</pre>
+                )}
+              </div>
+            )}
+            {report.evidence?.unresolved_risks && report.evidence.unresolved_risks.length > 0 && (
+              <div className="swarm-report-section">
+                <strong>Unresolved risks:</strong>
+                <ul>
+                  {report.evidence.unresolved_risks.map((r, i) => <li key={i}>{r}</li>)}
+                </ul>
+              </div>
+            )}
+            {report.files_written && report.files_written.length > 0 && (
+              <div className="swarm-report-section">
+                <strong>Files written:</strong>
+                <div className="swarm-report-files">
+                  {report.files_written.map((f, i) => f.path ? (
+                    <button
+                      key={i}
+                      type="button"
+                      className="chip"
+                      title="Open file"
+                      onClick={() => void openPath(`${runWorkspace.replace(/[\\/]+$/, '')}/${f.path}`)}
+                    >
+                      {f.path}{f.action ? ` (${f.action})` : ''}
+                    </button>
+                  ) : null)}
+                </div>
+              </div>
+            )}
+            {report.build?.artifact && (
+              <div className="swarm-report-section">
+                <strong>Build:</strong> {report.build.status ?? '—'}{' '}
+                <button
+                  type="button"
+                  className="btn btn-compact"
+                  onClick={() => void openPath(report.build?.artifact || '')}
+                >
+                  Open artifact
+                </button>
+              </div>
+            )}
+          </details>
         )}
 
         <details className="swarm-advanced">
@@ -1423,6 +1975,60 @@ export default function SwarmView({
                     <option key={m} value={m}>{m}</option>
                   ))}
                 </select>
+              </label>
+              <label>
+                Max attempts / task
+                <input
+                  type="number"
+                  min={1}
+                  max={5}
+                  value={maxRuns}
+                  onChange={(e) => {
+                    const v = Math.max(1, Math.min(5, Number(e.target.value) || 1))
+                    setMaxRuns(v)
+                    localStorage.setItem('syrudas.maxRuns', String(v))
+                  }}
+                />
+              </label>
+              <label>
+                Total run budget
+                <input
+                  type="number"
+                  min={1}
+                  max={20}
+                  value={maxTotalRuns}
+                  onChange={(e) => {
+                    const v = Math.max(1, Math.min(20, Number(e.target.value) || 1))
+                    setMaxTotalRuns(v)
+                    localStorage.setItem('syrudas.maxTotalRuns', String(v))
+                  }}
+                />
+              </label>
+              <label>
+                Time budget (s)
+                <input
+                  type="number"
+                  min={60}
+                  max={86400}
+                  step={60}
+                  value={maxSeconds}
+                  onChange={(e) => {
+                    const v = Math.max(60, Math.min(86400, Number(e.target.value) || 60))
+                    setMaxSeconds(v)
+                    localStorage.setItem('syrudas.maxSeconds', String(v))
+                  }}
+                />
+              </label>
+              <label className="swarm-check-label">
+                <input
+                  type="checkbox"
+                  checked={soundEnabled}
+                  onChange={(e) => {
+                    setSoundEnabled(e.target.checked)
+                    localStorage.setItem('syrudas.notifySound', e.target.checked ? '1' : '0')
+                  }}
+                />
+                Sound on finish
               </label>
             </div>
             {agents.length > 0 && (
@@ -1634,6 +2240,11 @@ export default function SwarmView({
         ))}
         {running && <div className="swarm-row swarm-dim">streaming…</div>}
       </div>
+      {toast && (
+        <div className={`swarm-toast ${toast.kind}`} role="status">
+          {toast.text}
+        </div>
+      )}
     </div>
   )
 }

@@ -6,7 +6,7 @@ import logging
 import shutil
 import sqlite3
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
@@ -1593,6 +1593,24 @@ async def list_orchestrator_runs() -> list[dict]:
     rows = await db.execute_fetchall(
         "SELECT * FROM orchestrator_runs ORDER BY updated_at DESC")
     return [_orchestrator_row(r) for r in rows]
+
+
+async def prune_old_runs(days: int = 30) -> dict:
+    """Delete terminal swarm runs and orchestrator sessions older than days."""
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=max(0, int(days)))
+              ).isoformat()
+    db = await get_db()
+    cur1 = await db.execute(
+        "DELETE FROM swarm_runs WHERE status != 'running' AND updated_at < ?",
+        (cutoff,))
+    cur2 = await db.execute(
+        "DELETE FROM orchestrator_runs"
+        " WHERE status NOT IN ('running', 'stopping') AND updated_at < ?",
+        (cutoff,))
+    await db.commit()
+    return {"swarm_runs": cur1.rowcount or 0,
+            "orchestrator_sessions": cur2.rowcount or 0,
+            "cutoff": cutoff}
 
 
 async def delete_orchestrator_run(run_id: str) -> bool:

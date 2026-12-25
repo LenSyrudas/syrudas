@@ -112,6 +112,7 @@ def _parse_plan(content: str, base_workspace: str, profiles: list[dict],
         default_profile = _served_default(default_profile, profiles)
     tasks: list[dict] = []
     id_map: dict[str, str] = {}
+    raw_deps: list[list] = []
     for raw in raw_tasks[:MAX_PLAN_TASKS]:
         if not isinstance(raw, dict):
             continue
@@ -125,17 +126,6 @@ def _parse_plan(content: str, base_workspace: str, profiles: list[dict],
         pid = str(raw.get("profile_id") or raw.get("profile") or "").strip()
         profile = by_profile.get(pid, default_profile)
         tid = f"t{len(tasks) + 1}"
-        deps: list[str] = []
-        raw_deps = raw.get("depends_on") or raw.get("deps") or []
-        if isinstance(raw_deps, (str, int)):
-            raw_deps = [raw_deps]
-        if isinstance(raw_deps, list):
-            for dep in raw_deps:
-                key = str(dep)
-                if key in id_map:
-                    deps.append(id_map[key])
-                elif isinstance(dep, int) and 0 <= dep < len(tasks):
-                    deps.append(tasks[dep]["id"])
         tasks.append({
             "id": tid,
             "title": str(raw.get("title") or f"Task {len(tasks) + 1}")[:100],
@@ -143,7 +133,7 @@ def _parse_plan(content: str, base_workspace: str, profiles: list[dict],
             "profile_id": profile["id"],
             "task": task_text,
             "original_task": task_text,
-            "depends_on": deps,
+            "depends_on": [],
             "status": "pending",
             "run_id": None,
             "attempts": 0,
@@ -158,8 +148,39 @@ def _parse_plan(content: str, base_workspace: str, profiles: list[dict],
         title = str(raw.get("title") or "").strip()
         if title:
             id_map[title] = tid
+        deps = raw.get("depends_on") or raw.get("deps") or []
+        if isinstance(deps, (str, int)):
+            deps = [deps]
+        raw_deps.append(deps if isinstance(deps, list) else [])
     if not tasks:
         return None
+    # Resolve dependencies after all ids exist: accepts forward references
+    # (plan editing can reorder tasks) and drops self/cyclic edges.
+    graph: dict[str, set[str]] = {t["id"]: set() for t in tasks}
+    for task, deps in zip(tasks, raw_deps):
+        tid = task["id"]
+        for dep in deps:
+            target = id_map.get(str(dep))
+            if not target and isinstance(dep, int) and 0 <= dep < len(tasks):
+                target = tasks[dep]["id"]
+            if not target or target == tid or target in graph[tid]:
+                continue
+            stack = [target]
+            seen: set[str] = set()
+            cycle = False
+            while stack:
+                node = stack.pop()
+                if node == tid:
+                    cycle = True
+                    break
+                if node in seen:
+                    continue
+                seen.add(node)
+                stack.extend(graph.get(node, ()))
+            if cycle:
+                continue
+            graph[tid].add(target)
+            task["depends_on"].append(target)
     return {"summary": str(data.get("summary") or "").strip()[:400],
             "tasks": tasks}
 
@@ -240,6 +261,7 @@ async def plan_tasks(goal: str, base_workspace: str, profiles: list[dict],
         for p in profiles)
     memory_text = _project_memory_text(base_workspace)
     prior_sessions = await _prior_sessions(base_workspace)
+    global_lessons = _global_lessons_text()
     system = (
         "You are the planning layer of a local coding orchestrator. "
         "Decompose the user's goal into independent codex-agent tasks when "
@@ -253,9 +275,10 @@ async def plan_tasks(goal: str, base_workspace: str, profiles: list[dict],
         "directory; independent tasks in different workspaces may run in "
         "parallel; tasks in the same workspace run sequentially; depends_on "
         "may only name earlier task ids; prefer one task if unsure. "
-        "If project_memory or prior_sessions are provided, build on them: "
-        "do not redo work already completed, respect recorded decisions and "
-        "gotchas, and avoid repeating approaches that failed before.\n"
+        "If project_memory, prior_sessions or global_lessons are provided, "
+        "build on them: do not redo work already completed, respect recorded "
+        "decisions and gotchas, and avoid repeating approaches that failed "
+        "before.\n"
         f"Available profiles:\n{profile_lines}"
     )
     user = json.dumps({
@@ -264,6 +287,7 @@ async def plan_tasks(goal: str, base_workspace: str, profiles: list[dict],
         "profile_ids": [p["id"] for p in profiles],
         "project_memory": memory_text,
         "prior_sessions": prior_sessions,
+        "global_lessons": global_lessons,
     }, ensure_ascii=False)
     payload = {
         "model": model,
@@ -386,15 +410,59 @@ async def _prior_sessions(workspace: str, limit: int = 5) -> list[dict]:
     return out
 
 
+def _global_lessons_path() -> Path:
+    return Path(DATA_DIR) / "lessons.md"
+
+
+def _global_lessons_text(max_chars: int = 3000) -> str:
+    try:
+        return _global_lessons_path().read_text(
+            encoding="utf-8", errors="replace").strip()[:max_chars]
+    except OSError:
+        return ""
+
+
+def save_global_lessons(content: str) -> dict:
+    path = _global_lessons_path()
+    text = (content or "").strip()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if text:
+            path.write_text(text + "\n", encoding="utf-8")
+        elif path.exists():
+            path.unlink()
+    except OSError as exc:
+        raise HTTPException(400, f"Could not save lessons: {exc}")
+    return {"content": text}
+
+
 async def memory(project: Optional[str] = None,
                  workspace: Optional[str] = None) -> dict:
-    """Return the project's remembered notes and prior sessions."""
+    """Return the project's remembered notes, prior sessions and global lessons."""
     info = preview_project_workspace(project, workspace)
     ws = info["workspace"]
+    return {"workspace": ws,
+            "project_md": _project_memory_text(ws) if ws else "",
+            "sessions": await _prior_sessions(ws) if ws else [],
+            "global_lessons": _global_lessons_text()}
+
+
+async def save_memory(project: Optional[str], workspace: Optional[str],
+                      content: str) -> dict:
+    """Write (or clear, when empty) the project's PROJECT.md."""
+    ws = resolve_project_workspace(project, workspace)
     if not ws:
-        return {"workspace": "", "project_md": "", "sessions": []}
-    return {"workspace": ws, "project_md": _project_memory_text(ws),
-            "sessions": await _prior_sessions(ws)}
+        raise HTTPException(400, "A project folder or name is required")
+    path = Path(ws) / "PROJECT.md"
+    text = (content or "").strip()
+    try:
+        if text:
+            path.write_text(text + "\n", encoding="utf-8")
+        elif path.exists():
+            path.unlink()
+    except OSError as exc:
+        raise HTTPException(400, f"Could not save project memory: {exc}")
+    return await memory(project, workspace)
 
 
 def resolve_project_workspace(project: Optional[str],
@@ -890,6 +958,64 @@ async def start(goal: str, workspace: Optional[str] = None,
     _TASKS[session["id"]] = asyncio.create_task(
         _supervise(session["id"], row["id"]))
     return await db.get_orchestrator_run(session["id"]) or session
+
+
+async def task_action(session_id: str, task_id: str, action: str) -> dict:
+    """Skip, retry or cancel one task inside an orchestrator session."""
+    session = await db.get_orchestrator_run(session_id)
+    if session is None:
+        raise HTTPException(404, "Unknown orchestrator session")
+    action = (action or "").strip().lower()
+    if action not in ("skip", "retry", "cancel"):
+        raise HTTPException(400, "action must be skip, retry or cancel")
+    plan = dict(session.get("plan") or {})
+    tasks = [dict(t) for t in (plan.get("tasks") or [])]
+    task = next((t for t in tasks if t.get("id") == task_id), None)
+    if task is None:
+        raise HTTPException(404, "Unknown task")
+    if action == "skip":
+        if task.get("status") in ("running", "success"):
+            raise HTTPException(409, "Cannot skip a running or completed task")
+        task["status"] = "skipped"
+        task["error"] = "skipped by user"
+    elif action == "cancel":
+        if task.get("status") == "running" and task.get("run_id"):
+            try:
+                await stop_run(task["run_id"])
+            except HTTPException:
+                pass
+        task["status"] = "stopped"
+        task["error"] = "cancelled by user"
+        task["run_id"] = None
+    else:  # retry
+        if task.get("status") == "running":
+            raise HTTPException(409, "Task is already running")
+        task["status"] = "pending"
+        task["error"] = ""
+        task["run_id"] = None
+        task["attempts"] = 0
+        task["task"] = task.get("original_task") or task.get("task") or ""
+    plan["tasks"] = tasks
+    fields = {"plan": plan}
+    if action == "retry" and session.get("status") != "running":
+        plan["started_at"] = time.time()
+        fields.update(status="running", error="", current_run_id=None)
+        old = _TASKS.pop(session_id, None)
+        if old is not None and not old.done():
+            old.cancel()
+        _STOPPING.discard(session_id)
+        fields["plan"] = plan
+    await db.update_orchestrator_run(session_id, **fields)
+    if action == "retry" and session.get("status") != "running":
+        _TASKS[session_id] = asyncio.create_task(_plan_loop(session_id))
+        for _ in range(20):
+            await asyncio.sleep(0.1)
+            current = await db.get_orchestrator_run(session_id)
+            if current and current.get("current_run_id"):
+                return current
+            if current and current["status"] != "running":
+                return current
+    return await db.get_orchestrator_run(session_id) or session
 
 
 async def retry(session_id: str) -> dict:

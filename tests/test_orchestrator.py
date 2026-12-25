@@ -246,6 +246,44 @@ def test_parse_plan_normalizes_and_orders_dependencies(tmp_path):
     assert tasks[1]["depends_on"] == ["t1"]
 
 
+def test_parse_plan_accepts_forward_deps_and_drops_cycles(tmp_path):
+    import json as _json
+
+    profiles = orchestrator._profiles()
+    forge = orchestrator.choose_profile("x", "forge")
+    content = _json.dumps({"tasks": [
+        {"id": "a", "title": "A", "task": "do A", "workspace": str(tmp_path),
+         "depends_on": ["b"]},
+        {"id": "b", "title": "B", "task": "do B", "workspace": str(tmp_path),
+         "depends_on": ["a"]},
+        {"id": "c", "title": "C", "task": "do C", "workspace": str(tmp_path),
+         "depends_on": ["a"]},
+    ]})
+    plan = orchestrator._parse_plan(content, str(tmp_path), profiles, forge)
+    tasks = plan["tasks"]
+    assert tasks[0]["depends_on"] == ["t2"]
+    assert tasks[1]["depends_on"] == []
+    assert tasks[2]["depends_on"] == ["t1"]
+
+
+def test_save_memory_and_global_lessons(tmp_path, monkeypatch):
+    monkeypatch.setattr(orchestrator, "DATA_DIR", tmp_path)
+
+    async def no_sessions():
+        return []
+
+    monkeypatch.setattr(orchestrator.db, "list_orchestrator_runs", no_sessions)
+    asyncio.run(orchestrator.save_memory("MyApp", None, "# Project\nNote"))
+    assert "Note" in (tmp_path / "projects" / "MyApp" / "PROJECT.md").read_text(
+        encoding="utf-8")
+    mem = asyncio.run(orchestrator.memory("MyApp"))
+    assert "Note" in mem["project_md"]
+    orchestrator.save_global_lessons("Use pytest")
+    assert "Use pytest" in orchestrator._global_lessons_text()
+    asyncio.run(orchestrator.save_memory("MyApp", None, ""))
+    assert not (tmp_path / "projects" / "MyApp" / "PROJECT.md").exists()
+
+
 def test_plan_loop_fans_out_distinct_workspaces(monkeypatch):
     store = {"orch1": {
         "id": "orch1", "goal": "g", "workspace": "W1", "profile_id": "forge",
