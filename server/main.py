@@ -55,6 +55,11 @@ async def lifespan(app: FastAPI):
     from .routes.swarm import reconcile_orphan_runs
     await reconcile_orphan_runs()
     await db.reconcile_orchestrator_runs()
+    try:
+        from .orchestrator import resume_autonomous_sessions
+        await resume_autonomous_sessions()
+    except Exception:
+        pass
     # Keep history bounded: terminal runs older than the retention window are
     # pruned on startup (SYRUDAS_HISTORY_RETENTION_DAYS, default 30).
     try:

@@ -323,6 +323,9 @@ export default function SwarmView({
   const [maxRuns, setMaxRuns] = useState(() => Number(localStorage.getItem('syrudas.maxRuns') ?? '2') || 2)
   const [maxTotalRuns, setMaxTotalRuns] = useState(() => Number(localStorage.getItem('syrudas.maxTotalRuns') ?? '6') || 6)
   const [maxSeconds, setMaxSeconds] = useState(() => Number(localStorage.getItem('syrudas.maxSeconds') ?? '3600') || 3600)
+  const [autonomous, setAutonomous] = useState(
+    () => localStorage.getItem('syrudas.autonomous') !== '0',
+  )
   const [soundEnabled, setSoundEnabled] = useState(
     () => localStorage.getItem('syrudas.notifySound') !== '0',
   )
@@ -411,9 +414,11 @@ export default function SwarmView({
     const maxRuns = Number(s.plan?.max_runs ?? 2)
     const tasks = s.plan?.tasks ?? []
     const done = tasks.filter((t) => t.status === 'success').length
+    const autonomousMode = Boolean((s.plan as { autonomous?: boolean } | undefined)?.autonomous)
     setOrchTasks(tasks)
     setOrchNote(
-      `Orchestrator ${s.status} — attempt ${s.attempts}/${maxRuns}` +
+      `Orchestrator ${s.status} — attempt ${s.attempts}/${autonomousMode ? '∞' : maxRuns}` +
+        (autonomousMode ? ' · autonomous' : '') +
         (tasks.length ? ` · ${done}/${tasks.length} tasks done` : '') +
         (s.error ? `: ${s.error}` : ''),
     )
@@ -1154,6 +1159,7 @@ export default function SwarmView({
         plannerModel,
         maxTotalRuns,
         maxSeconds,
+        autonomous,
       )
       notifiedRef.current.delete(session.id)
       applySession(session)
@@ -1298,6 +1304,7 @@ export default function SwarmView({
         maxTotalRuns,
         maxSeconds,
         proj || undefined,
+        autonomous,
       )
       setPlanPreview(null)
       notifiedRef.current.delete(session.id)
@@ -1976,6 +1983,17 @@ export default function SwarmView({
                   ))}
                 </select>
               </label>
+              <label className="swarm-check-label" title="Keep retrying failed tasks until the project succeeds or you press Stop">
+                <input
+                  type="checkbox"
+                  checked={autonomous}
+                  onChange={(e) => {
+                    setAutonomous(e.target.checked)
+                    localStorage.setItem('syrudas.autonomous', e.target.checked ? '1' : '0')
+                  }}
+                />
+                Run until done (auto-retry, no prompts)
+              </label>
               <label>
                 Max attempts / task
                 <input
@@ -1983,6 +2001,7 @@ export default function SwarmView({
                   min={1}
                   max={5}
                   value={maxRuns}
+                  disabled={autonomous}
                   onChange={(e) => {
                     const v = Math.max(1, Math.min(5, Number(e.target.value) || 1))
                     setMaxRuns(v)
@@ -1997,6 +2016,7 @@ export default function SwarmView({
                   min={1}
                   max={20}
                   value={maxTotalRuns}
+                  disabled={autonomous}
                   onChange={(e) => {
                     const v = Math.max(1, Math.min(20, Number(e.target.value) || 1))
                     setMaxTotalRuns(v)
@@ -2012,6 +2032,7 @@ export default function SwarmView({
                   max={86400}
                   step={60}
                   value={maxSeconds}
+                  disabled={autonomous}
                   onChange={(e) => {
                     const v = Math.max(60, Math.min(86400, Number(e.target.value) || 60))
                     setMaxSeconds(v)

@@ -24,6 +24,7 @@ class OrchestratorStart(BaseModel):
     plan: Optional[dict] = None
     max_total_runs: int = 6
     max_seconds: int = 3600
+    autonomous: bool = True
 
 
 class OrchestratorLaunch(BaseModel):
@@ -37,6 +38,7 @@ class OrchestratorLaunch(BaseModel):
     planner_model: Optional[str] = None
     max_total_runs: int = 6
     max_seconds: int = 3600
+    autonomous: bool = True
 
 
 class OrchestratorPlan(BaseModel):
@@ -99,7 +101,7 @@ async def launch(req: OrchestratorLaunch):
     return await orchestrator.launch(
         req.goal, req.project, req.workspace, req.profile_id, req.max_runs,
         req.agent_models, req.coder_models, req.planner_model,
-        req.max_total_runs, req.max_seconds)
+        req.max_total_runs, req.max_seconds, req.autonomous)
 
 
 @router.post("/start")
@@ -110,7 +112,7 @@ async def start(req: OrchestratorStart):
     session = await orchestrator.start(
         req.goal, workspace, req.profile_id, req.max_runs,
         req.agent_models, req.coder_models, req.decompose, req.planner_model,
-        req.plan, req.max_total_runs, req.max_seconds)
+        req.plan, req.max_total_runs, req.max_seconds, req.autonomous)
     return session
 
 

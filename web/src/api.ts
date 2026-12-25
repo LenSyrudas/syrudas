@@ -690,6 +690,7 @@ export const orchestratorStart = (
   maxTotalRuns = 6,
   maxSeconds = 3600,
   project?: string,
+  autonomous = true,
 ) =>
   fetch('/api/orchestrator/start', {
     method: 'POST',
@@ -708,6 +709,7 @@ export const orchestratorStart = (
       plan: planOverride,
       max_total_runs: maxTotalRuns,
       max_seconds: maxSeconds,
+      autonomous,
     }),
   }).then((r) => json<OrchestratorSession>(r))
 
@@ -722,6 +724,7 @@ export const orchestratorLaunch = (
   plannerModel?: string,
   maxTotalRuns = 6,
   maxSeconds = 3600,
+  autonomous = true,
 ) =>
   fetch('/api/orchestrator/launch', {
     method: 'POST',
@@ -738,6 +741,7 @@ export const orchestratorLaunch = (
       planner_model: plannerModel,
       max_total_runs: maxTotalRuns,
       max_seconds: maxSeconds,
+      autonomous,
     }),
   }).then((r) => json<OrchestratorSession>(r))
 

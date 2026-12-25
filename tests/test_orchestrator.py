@@ -77,11 +77,11 @@ def test_launch_requires_project_and_starts_decomposed_plan(tmp_path, monkeypatc
 
     async def fake_start(goal, workspace, profile_id, max_runs, agent_models,
                         coder_models, decompose, planner_model, plan_override,
-                        max_total_runs, max_seconds):
+                        max_total_runs, max_seconds, autonomous=False):
         captured.update({
             "goal": goal, "workspace": workspace, "decompose": decompose,
             "plan_override": plan_override, "max_total_runs": max_total_runs,
-            "max_seconds": max_seconds,
+            "max_seconds": max_seconds, "autonomous": autonomous,
         })
         return {"id": "o1", "workspace": workspace}
 
@@ -99,6 +99,7 @@ def test_launch_requires_project_and_starts_decomposed_plan(tmp_path, monkeypatc
     assert captured["goal"] == "build the game"
     assert captured["decompose"] is True
     assert captured["plan_override"] is None
+    assert captured["autonomous"] is True
 
 
 def test_choose_profile_keywords_and_validation():
@@ -453,6 +454,51 @@ def test_preview_reports_the_profile_start_would_run(monkeypatch):
     assert auto["profile_id"] == "forge"
     assert set(auto["agent_models"].values()) <= {"codestral", "qwen3-coder-next",
                                                  "gpt-oss-20b"}
+
+
+def test_plan_loop_autonomous_keeps_retrying_past_budgets(monkeypatch):
+    store = {"orch1": {
+        "id": "orch1", "goal": "g", "workspace": "W1", "profile_id": "forge",
+        "status": "running", "error": "", "attempts": 99, "run_ids": ["r1"],
+        "current_run_id": "r1",
+        "plan": {"max_runs": 1, "max_total_runs": 1, "max_seconds": 1,
+                 "autonomous": True, "started_at": 0,
+                 "tasks": [{
+                     "id": "t1", "title": "A", "workspace": "W1",
+                     "profile_id": "forge", "task": "do A",
+                     "original_task": "do A", "depends_on": [],
+                     "status": "running", "run_id": "r1", "attempts": 1,
+                     "error": "", "agent_models": {}, "coder_models": []}]},
+    }}
+    started = []
+
+    async def get(sid):
+        return store.get(sid)
+
+    async def update(sid, **fields):
+        store[sid].update(fields)
+
+    async def get_swarm_run(rid):
+        if rid == "r2":
+            return {"id": rid, "status": "success", "error_summary": ""}
+        return {"id": rid, "status": "failed", "error_summary": "boom"}
+
+    async def fake_start(message, workspace, agent_models, coder_models):
+        started.append(message)
+        return {"id": "r2"}, None
+
+    async def fake_sleep(_):
+        return None
+
+    monkeypatch.setattr(orchestrator.db, "get_orchestrator_run", get)
+    monkeypatch.setattr(orchestrator.db, "update_orchestrator_run", update)
+    monkeypatch.setattr(orchestrator.db, "get_swarm_run", get_swarm_run)
+    monkeypatch.setattr(orchestrator, "start_swarm_run", fake_start)
+    monkeypatch.setattr(orchestrator, "_active_run_in_workspace", lambda ws: False)
+    monkeypatch.setattr(orchestrator.asyncio, "sleep", fake_sleep)
+    asyncio.run(orchestrator._plan_loop("orch1"))
+    assert started and "boom" in started[0]
+    assert store["orch1"]["status"] == "success"
 
 
 def test_plan_loop_respects_total_run_budget(monkeypatch):
