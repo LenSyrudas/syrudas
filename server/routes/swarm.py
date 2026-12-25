@@ -200,9 +200,13 @@ def open_path(req: OpenPathRequest):
 
 @router.post("/history/cleanup")
 async def cleanup_history(req: CleanupRequest):
-    """Delete terminal runs/sessions older than req.days."""
+    """Delete terminal runs/sessions and workspace snapshots older than req.days."""
     from .. import db
-    return await db.prune_old_runs(max(0, int(req.days)))
+    from ..orchestrator_utils import prune_workspace_artifacts
+    days = max(0, int(req.days))
+    result = await db.prune_old_runs(days)
+    result.update(prune_workspace_artifacts(days))
+    return result
 
 
 def _swarm_path() -> str:

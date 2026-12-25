@@ -179,7 +179,18 @@ jobs, and everything it writes lands in a folder you choose.
   task's workspace and text before starting. **Direct run** sends one task straight
   to the swarm without the orchestrator.
 - **Runs until done**: the orchestrator retries failed tasks automatically and
-  keeps going until the project succeeds or you press **Stop**.
+  keeps going until the project succeeds, becomes **blocked** after repeated
+  no-progress escalations, or you press **Stop**. Each attempt is snapshotted
+  under `data\workspace_snapshots` with a diff in `data\workspace_diffs`;
+  ordinary failures roll back to the last good state. Preflight checks/installs
+  pytest and checks Node/npm before starting.
+- **Report bug**: on a finished project, describe a bug you found. The
+  orchestrator adds it to `PROJECT.md`, writes a regression test when the model
+  can, records a lesson, and reopens a fix session automatically.
+- **Retention**: old terminal sessions/runs and workspace snapshots/diffs are
+  pruned after 30 days (override with `SYRUDAS_HISTORY_RETENTION_DAYS`). Skill
+  evolution is throttled to every 5 sessions or a 2-failure streak
+  (`SYRUDAS_SKILL_EVOLUTION_EVERY`; disable with `SYRUDAS_SKILL_EVOLUTION=0`).
 - **Model settings & workspace override** (collapsed under Advanced): choose a
   model profile, override individual role models, pick the **Orchestrator planner**
   (splits your goal into tasks before the swarm starts) or the **Swarm planner**

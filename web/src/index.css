@@ -334,6 +334,10 @@ body {
   color: var(--danger);
 }
 
+.swarm-run-glyph.blocked {
+  color: var(--warn);
+}
+
 .swarm-run-glyph.stopped {
   color: var(--text-dim);
 }

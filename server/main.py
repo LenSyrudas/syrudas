@@ -66,6 +66,8 @@ async def lifespan(app: FastAPI):
         days = int(os.environ.get("SYRUDAS_HISTORY_RETENTION_DAYS", "30"))
         if days > 0:
             await db.prune_old_runs(days)
+            from .orchestrator_utils import prune_workspace_artifacts
+            prune_workspace_artifacts(days)
     except Exception:
         pass
     # bring the swarm's model server up with the app (no-op when already

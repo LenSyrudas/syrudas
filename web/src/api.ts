@@ -661,7 +661,7 @@ export interface OrchestratorSession {
   goal: string
   workspace: string
   profile_id: string
-  status: 'running' | 'success' | 'failed' | 'stopped'
+  status: 'running' | 'success' | 'failed' | 'stopped' | 'blocked'
   error: string
   plan: {
     summary?: string

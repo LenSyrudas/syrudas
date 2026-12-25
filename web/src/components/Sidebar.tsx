@@ -109,7 +109,7 @@ export default function Sidebar({
     if (statusFilter === 'all') return true
     if (statusFilter === 'running') return status === 'running'
     if (statusFilter === 'success') return status === 'success'
-    return ['failed', 'stopped', 'timeout'].includes(status)
+    return ['failed', 'stopped', 'timeout', 'blocked'].includes(status)
   }
   const matchesProject = (workspace: string) =>
     !projectFilter || workspace === projectFilter
@@ -368,7 +368,8 @@ export default function Sidebar({
                       🎯 <span className={`swarm-run-glyph ${s.status}`}>
                         {s.status === 'running' ? '●'
                           : s.status === 'success' ? '✓'
-                          : s.status === 'failed' ? '✗' : '■'}
+                          : s.status === 'failed' ? '✗'
+                          : s.status === 'blocked' ? '⛔' : '■'}
                       </span>{' '}
                       {s.goal}
                       {s.error && s.status !== 'success' && s.status !== 'stopped' && (

@@ -36,7 +36,7 @@ def test_retry_requeues_failed_tasks(monkeypatch):
     store = {"o1": {
         "id": "o1", "goal": "g", "workspace": "W", "profile_id": "forge",
         "status": "failed", "error": "bad", "attempts": 2, "run_ids": ["r1"],
-        "plan": {"max_runs": 2, "tasks": [
+        "plan": {"tasks": [
             {"id": "t1", "title": "done", "status": "success", "attempts": 1,
              "run_id": "r1", "task": "done"},
             {"id": "t2", "title": "failed", "status": "failed", "attempts": 2,
@@ -236,6 +236,41 @@ def test_preflight_fails_when_node_missing(tmp_path, monkeypatch):
     assert "node" in report["missing"] and "npm" in report["missing"]
 
 
+def test_plan_loop_blocks_after_repeated_escalations(monkeypatch):
+    store = {"orch1": {
+        "id": "orch1", "goal": "g", "workspace": "W", "profile_id": "forge",
+        "status": "running", "error": "", "attempts": 3, "run_ids": ["r1"],
+        "current_run_id": "r1",
+        "plan": {"started_at": 0, "tasks": [{
+            "id": "t1", "title": "A", "workspace": "W",
+            "profile_id": "forge", "task": "do A", "original_task": "do A",
+            "depends_on": [], "status": "running", "run_id": "r1",
+            "attempts": 1, "error": "", "agent_models": {"coder": "a"},
+            "coder_models": ["a", "b"], "escalations": 3,
+            "stuck_count": 1, "last_error_sig": "no-diff:boom",
+            "error_history": ["no-diff:boom"]}]},
+    }}
+
+    async def get(sid):
+        return store.get(sid)
+
+    async def update(sid, **fields):
+        store[sid].update(fields)
+
+    async def get_swarm_run(rid):
+        return {"id": rid, "status": "failed", "error_summary": "boom",
+                "events": ""}
+
+    monkeypatch.setattr(orchestrator.db, "get_orchestrator_run", get)
+    monkeypatch.setattr(orchestrator.db, "update_orchestrator_run", update)
+    monkeypatch.setattr(orchestrator.db, "get_swarm_run", get_swarm_run)
+    monkeypatch.setattr(orchestrator, "_record_retro", lambda *a, **k: None)
+
+    asyncio.run(orchestrator._plan_loop("orch1"))
+    assert store["orch1"]["status"] == "blocked"
+    assert "3 escalations" in store["orch1"]["error"]
+
+
 def test_record_retro_writes_global_lessons(tmp_path, monkeypatch):
     monkeypatch.setattr(orchestrator, "DATA_DIR", tmp_path)
     orchestrator._record_retro("build app", "failed", "boom", 3)
@@ -321,7 +356,7 @@ def test_supervisor_retries_failed_run_until_success(monkeypatch):
     store = {"orch1": {
         "id": "orch1", "goal": "build the game", "workspace": "W",
         "profile_id": "forge", "status": "running", "error": "",
-        "plan": {"max_runs": 2, "agent_models": {"coder": "x"},
+        "plan": {"agent_models": {"coder": "x"},
                  "coder_models": ["x"]},
         "current_run_id": "run1", "run_ids": ["run1"], "attempts": 1,
     }}
@@ -430,7 +465,7 @@ def test_plan_loop_fans_out_distinct_workspaces(monkeypatch):
     store = {"orch1": {
         "id": "orch1", "goal": "g", "workspace": "W1", "profile_id": "forge",
         "status": "running", "error": "",
-        "plan": {"max_runs": 2, "tasks": [
+        "plan": {"tasks": [
             {"id": "t1", "title": "A", "workspace": "W1", "profile_id": "forge",
              "task": "do A", "original_task": "do A", "depends_on": [],
              "status": "pending", "run_id": None, "attempts": 0, "error": "",
@@ -641,7 +676,7 @@ def test_plan_loop_keeps_retrying_until_success(monkeypatch):
     assert store["orch1"]["status"] == "success"
 
 
-def test_plan_loop_runs_until_done_without_budget_limits(monkeypatch):
+def test_plan_loop_runs_until_done(monkeypatch):
     store = {"orch1": {
         "id": "orch1", "goal": "g", "workspace": "W", "profile_id": "forge",
         "status": "running", "error": "",

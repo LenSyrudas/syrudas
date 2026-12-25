@@ -123,7 +123,7 @@ def test_reconcile_marks_running_sessions_failed(tmp_path, monkeypatch):
 
     async def main():
         session = await dbmod.create_orchestrator_run(
-            "goal", "W", "forge", {"max_runs": 2})
+            "goal", "W", "forge", {"tasks": []})
         changed = await dbmod.reconcile_orchestrator_runs()
         row = await dbmod.get_orchestrator_run(session["id"])
         await dbmod.close_db()

@@ -89,8 +89,14 @@ telemetry, no cloud component. The server binds to loopback and refuses anything
   an independent auditor verifies acceptance criteria plus test quality
   (weak-assertion, mutation and flaky-test checks) before a run can be called done.
   Retro lessons also drive a benchmark-gated skill-evolution loop that can adopt
-  improved skill cards and roll back regressions. Sessions persist in SQLite and
-  interrupted sessions resume automatically at startup.
+  improved skill cards and roll back regressions. Each task attempt is
+  snapshotted and diffed; ordinary failures roll back to the last good state,
+  audit findings become follow-up tasks, repeated no-progress failures escalate
+  models and eventually mark the session **blocked**, and a toolchain preflight
+  checks/installs pytest and checks Node tools before starting. **Report bug**
+  on a finished run writes a regression test, records a lesson, and reopens a
+  fix session. Sessions persist in SQLite and interrupted sessions resume
+  automatically at startup.
 - **Knowledge (local RAG)** — index files and folders into a local embedding index; the
   agent's `knowledge_search` tool quotes from them, so you can work with far more text
   than fits a context window. Needs any provider serving an embedding model
