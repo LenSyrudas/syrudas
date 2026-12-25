@@ -27,6 +27,8 @@ from .config import DATA_DIR, DEFAULT_WORKSPACE
 from .routes.swarm import (
     SWARM_PROFILES,
     _active_run_in_workspace,
+    _python_cmd,
+    _swarm_path,
     start_swarm_run,
     stop_run,
 )
@@ -40,6 +42,7 @@ _PLANNER_MODEL = "codestral"
 _EXCLUSIVE_MODELS = {"qwen3-coder-next"}
 _TASKS: dict[str, asyncio.Task] = {}
 _STOPPING: set[str] = set()
+_EVOLUTION_TASKS: set[asyncio.Task] = set()
 
 
 def _uses_exclusive(task: dict) -> bool:
@@ -388,6 +391,42 @@ async def _critique_plan(goal: str, base_workspace: str, profiles: list[dict],
     return _parse_plan(content, base_workspace, profiles, default_profile)
 
 
+def _schedule_skill_evolution() -> None:
+    """Background benchmark-gated skill evolution after a session retro."""
+    if os.environ.get("SYRUDAS_SKILL_EVOLUTION", "1") == "0":
+        return
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    path = _swarm_path()
+    if not os.path.isfile(os.path.join(path, "core", "skill_evolution.py")):
+        return
+
+    async def run() -> None:
+        try:
+            env = dict(os.environ)
+            env["SYRUDAS_LESSONS_PATH"] = str(Path(DATA_DIR) / "lessons.md")
+            proc = await asyncio.create_subprocess_exec(
+                *_python_cmd(), "-m", "core.skill_evolution",
+                "--config", os.path.join(path, "config.json"),
+                cwd=path, env=env,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL)
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=900)
+            except asyncio.TimeoutError:
+                proc.kill()
+        except Exception:
+            log.debug("skill evolution background task failed", exc_info=True)
+
+    task = loop.create_task(run())
+    _EVOLUTION_TASKS.add(task)
+    task.add_done_callback(_EVOLUTION_TASKS.discard)
+
+
 def _record_retro(goal: str, status: str, error: str = "",
                   attempts: int = 0) -> None:
     """Append a concise session retrospective to the global lessons file."""
@@ -404,6 +443,7 @@ def _record_retro(goal: str, status: str, error: str = "",
         lines = [l for l in existing if l.strip()] + [line]
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("\n".join(lines[-60:]) + "\n", encoding="utf-8")
+        _schedule_skill_evolution()
     except OSError:
         pass
 
