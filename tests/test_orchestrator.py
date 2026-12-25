@@ -162,6 +162,80 @@ def test_plan_loop_escalates_on_repeated_identical_failure(monkeypatch):
     assert store["orch1"]["plan"]["tasks"][0]["coder_models"] == ["b", "a"]
 
 
+def test_report_bug_records_memory_lessons_and_starts_fix(tmp_path, monkeypatch):
+    monkeypatch.setattr(orchestrator, "DATA_DIR", tmp_path)
+
+    async def fake_start(goal, workspace=None, **kwargs):
+        return {"id": "o1", "goal": goal, "workspace": workspace,
+                "status": "running", "attempts": 0, "run_ids": [],
+                "current_run_id": None, "plan": {"tasks": []}}
+
+    async def fake_gen(ws, desc, model=None):
+        return "tests/test_regression_x.py"
+
+    monkeypatch.setattr(orchestrator, "start", fake_start)
+    monkeypatch.setattr(orchestrator, "_generate_regression_test", fake_gen)
+    ws = tmp_path / "proj"
+    ws.mkdir()
+    res = asyncio.run(orchestrator.report_bug(str(ws), "crash on save"))
+    assert res["regression_test"] == "tests/test_regression_x.py"
+    assert "crash on save" in (ws / "PROJECT.md").read_text(encoding="utf-8")
+    assert "bug-report: crash on save" in orchestrator._global_lessons_text()
+    assert "crash on save" in res["session"]["goal"]
+
+
+def test_adapt_plan_after_audit_adds_followups():
+    plan = {"profile_id": "forge", "workspace": "W", "tasks": [
+        {"id": "t1", "title": "A", "workspace": "W", "profile_id": "forge",
+         "task": "a", "original_task": "a", "depends_on": [],
+         "status": "running", "run_id": "r1", "attempts": 1, "error": "",
+         "agent_models": {}, "coder_models": []},
+        {"id": "t2", "title": "B", "workspace": "W", "profile_id": "forge",
+         "task": "b", "original_task": "b", "depends_on": ["t1"],
+         "status": "pending", "run_id": None, "attempts": 0, "error": "",
+         "agent_models": {}, "coder_models": []},
+    ]}
+    summary = ("Audit failed: missing foo [high] implement foo; "
+               "[critical] held-out test failed")
+    ids = orchestrator._adapt_plan_after_audit(plan, plan["tasks"][0], summary)
+    assert ids
+    assert plan["tasks"][0]["status"] == "success"
+    follow = [t for t in plan["tasks"] if t["id"] in ids]
+    assert all(t["status"] == "pending" and t["depends_on"] == ["t1"]
+               for t in follow)
+    assert all(fid in plan["tasks"][1]["depends_on"] for fid in ids)
+    assert any("implement foo" in t["task"] for t in follow)
+
+
+def test_snapshot_diff_and_restore_workspace(tmp_path, monkeypatch):
+    monkeypatch.setattr(orchestrator, "DATA_DIR", tmp_path / "data")
+    ws = tmp_path / "proj"
+    (ws / "sub").mkdir(parents=True)
+    (ws / "a.txt").write_text("one", encoding="utf-8")
+    (ws / "sub" / "b.txt").write_text("two", encoding="utf-8")
+    snap = orchestrator._snapshot_workspace(str(ws), "s1", "t1", 1)
+    assert snap and snap.is_dir()
+    (ws / "a.txt").write_text("changed", encoding="utf-8")
+    (ws / "new.txt").write_text("new", encoding="utf-8")
+    (ws / "sub" / "b.txt").unlink()
+    diff = orchestrator._workspace_diff(snap, str(ws), "s1", "t1", 1)
+    assert "new.txt" in diff["added"]
+    assert "a.txt" in diff["modified"]
+    assert "sub/b.txt" in diff["deleted"]
+    orchestrator._restore_workspace(snap, str(ws))
+    assert (ws / "a.txt").read_text(encoding="utf-8") == "one"
+    assert (ws / "sub" / "b.txt").read_text(encoding="utf-8") == "two"
+    assert not (ws / "new.txt").exists()
+
+
+def test_preflight_fails_when_node_missing(tmp_path, monkeypatch):
+    (tmp_path / "package.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(orchestrator.shutil, "which", lambda name: None)
+    report = orchestrator.preflight_project(str(tmp_path), "build web app")
+    assert not report["ok"]
+    assert "node" in report["missing"] and "npm" in report["missing"]
+
+
 def test_record_retro_writes_global_lessons(tmp_path, monkeypatch):
     monkeypatch.setattr(orchestrator, "DATA_DIR", tmp_path)
     orchestrator._record_retro("build app", "failed", "boom", 3)

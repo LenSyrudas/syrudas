@@ -18,7 +18,7 @@ FAKE_MAIN = '''
 import json, sys
 from pathlib import Path
 ws = sys.argv[sys.argv.index("--workspace") + 1]
-p = Path(ws) / "count.txt"
+p = Path(ws).parent / (Path(ws).name + "-count.txt")
 n = int(p.read_text()) if p.exists() else 0
 n += 1
 p.write_text(str(n))
@@ -56,7 +56,7 @@ def test_orchestrator_retries_after_real_child_failure(tmp_path, monkeypatch):
             return await dbmod.get_orchestrator_run(sid)
 
         final = asyncio.run(main())
-        mm = json.loads((Path(workspace) / "count.txt").read_text())
+        mm = json.loads((Path(workspace).parent / "work-count.txt").read_text())
         assert mm == 2, f"expected two child runs, saw {mm}"
         assert final is not None
         assert final["status"] == "success", final
@@ -112,8 +112,8 @@ def test_decomposed_plan_runs_tasks_in_two_workspaces(tmp_path, monkeypatch):
         assert final is not None
         assert final["status"] == "success", final
         assert len(final["run_ids"]) == 4
-        assert (Path(ws1) / "count.txt").read_text() == "2"
-        assert (Path(ws2) / "count.txt").read_text() == "2"
+        assert (Path(ws1).parent / "one-count.txt").read_text() == "2"
+        assert (Path(ws2).parent / "two-count.txt").read_text() == "2"
         asyncio.run(dbmod.close_db())
 
 

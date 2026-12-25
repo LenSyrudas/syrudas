@@ -1818,6 +1818,10 @@ body {
   font-size: 12px;
 }
 
+.swarm-bug-report {
+  margin: 4px 0;
+}
+
 .swarm-memory-edit textarea,
 .swarm-lessons textarea {
   width: 100%;

@@ -129,6 +129,20 @@ class TaskActionBody(BaseModel):
     action: str
 
 
+class ReportBugBody(BaseModel):
+    description: str
+    workspace: Optional[str] = None
+    project: Optional[str] = None
+    profile_id: Optional[str] = None
+
+
+@router.post("/report-bug")
+async def report_bug(body: ReportBugBody):
+    """Record a user-found bug, add a regression test, reopen a fix task."""
+    return await orchestrator.report_bug(
+        body.workspace, body.description, body.project, body.profile_id)
+
+
 @router.post("/runs/{session_id}/tasks/{task_id}")
 async def task_action(session_id: str, task_id: str, body: TaskActionBody):
     session = await orchestrator.task_action(session_id, task_id, body.action)

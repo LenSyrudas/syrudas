@@ -806,6 +806,29 @@ export const orchestratorSaveLessons = (content: string) =>
     body: JSON.stringify({ content }),
   }).then((r) => json<{ content: string }>(r))
 
+export const orchestratorReportBug = (
+  workspace: string | undefined,
+  description: string,
+  project?: string,
+  profileId?: string,
+) =>
+  fetch('/api/orchestrator/report-bug', {
+    method: 'POST',
+    headers: jsonHeaders,
+    body: JSON.stringify({
+      workspace,
+      description,
+      project,
+      profile_id: profileId && profileId !== 'custom' ? profileId : undefined,
+    }),
+  }).then((r) => json<{
+    ok: boolean
+    workspace: string
+    regression_test: string | null
+    session: OrchestratorSession
+    lesson: string
+  }>(r))
+
 export const orchestratorTaskAction = (
   sessionId: string,
   taskId: string,

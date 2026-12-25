@@ -11,10 +11,13 @@ the sidebar and keeps its own event log.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
 import re
+import shutil
+import subprocess
 import time
 from pathlib import Path
 from typing import Optional
@@ -91,6 +94,228 @@ def _escalate_config(holder: dict, profiles: list[dict]) -> str:
         holder["coder_models"] = list(heavy.get("coder_models") or [])
         return "switched profile to heavy-coding"
     return ""
+
+
+_SNAPSHOT_IGNORE_DIRS = {
+    ".git", "node_modules", ".venv", "venv", "__pycache__", ".pytest_cache",
+    ".ruff_cache", "runs", "release", "dist", "build", "site-packages",
+}
+
+
+def _ignore_snapshot(dirpath: str, names: list[str]) -> set[str]:
+    return {n for n in names
+            if n in _SNAPSHOT_IGNORE_DIRS or n.startswith("runs-")}
+
+
+def _iter_workspace_files(root: Path) -> list[Path]:
+    out: list[Path] = []
+    if not root.is_dir():
+        return out
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames
+                       if d not in _SNAPSHOT_IGNORE_DIRS
+                       and not d.startswith("runs-")]
+        for fn in filenames:
+            p = Path(dirpath) / fn
+            try:
+                if p.stat().st_size > 5_000_000:
+                    continue
+            except OSError:
+                continue
+            out.append(p.relative_to(root))
+            if len(out) >= 4000:
+                return out
+    return out
+
+
+def _snapshot_workspace(workspace: str, session_id: str, task_id: str,
+                        attempt: int) -> Optional[Path]:
+    root = Path(workspace)
+    if not root.is_dir():
+        return None
+    dest = (Path(DATA_DIR) / "workspace_snapshots" / session_id
+            / f"{task_id}-attempt{attempt}")
+    try:
+        if dest.exists():
+            shutil.rmtree(dest, ignore_errors=True)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(root, dest, ignore=_ignore_snapshot, dirs_exist_ok=True)
+        return dest
+    except OSError:
+        return None
+
+
+def _workspace_diff(snapshot: Path, workspace: str, session_id: str,
+                    task_id: str, attempt: int) -> dict:
+    root = Path(workspace)
+
+    def hashes(base: Path) -> dict[str, str]:
+        out: dict[str, str] = {}
+        for rel in _iter_workspace_files(base):
+            try:
+                out[str(rel).replace("\\", "/")] = hashlib.sha256(
+                    (base / rel).read_bytes()).hexdigest()
+            except OSError:
+                continue
+        return out
+
+    before = hashes(snapshot)
+    after = hashes(root)
+    diff = {
+        "added": sorted(k for k in after if k not in before),
+        "modified": sorted(k for k in after
+                           if k in before and after[k] != before[k]),
+        "deleted": sorted(k for k in before if k not in after),
+    }
+    try:
+        ddir = Path(DATA_DIR) / "workspace_diffs" / session_id
+        ddir.mkdir(parents=True, exist_ok=True)
+        (ddir / f"{task_id}-attempt{attempt}.json").write_text(
+            json.dumps(diff, indent=2), encoding="utf-8")
+    except OSError:
+        pass
+    return diff
+
+
+def _restore_workspace(snapshot: Path, workspace: str) -> None:
+    root = Path(workspace)
+    snap_files = set(_iter_workspace_files(snapshot))
+    for rel in _iter_workspace_files(root):
+        if rel not in snap_files:
+            try:
+                (root / rel).unlink()
+            except OSError:
+                pass
+    for rel in snap_files:
+        try:
+            target = root / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(snapshot / rel, target)
+        except OSError:
+            pass
+
+
+def _run_tool(cmd: list[str], timeout: float = 30.0) -> bool:
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True,
+                             timeout=timeout)
+        return res.returncode == 0
+    except Exception:
+        return False
+
+
+def preflight_project(workspace: str, goal: str = "") -> dict:
+    """Check/install essential project tools; fail fast with a clear report."""
+    root = Path(workspace)
+    checks: list[dict] = []
+    installed: list[str] = []
+    missing: list[str] = []
+    if not root.is_dir():
+        return {"ok": True, "checks": checks, "installed": installed,
+                "missing": missing, "report": ""}
+    py_files = 0
+    for p in root.rglob("*.py"):
+        rel = str(p.relative_to(root)).replace("\\", "/").lower()
+        if any(x in rel for x in ("node_modules/", ".venv/", "runs/",
+                                  "__pycache__/")):
+            continue
+        py_files += 1
+        if py_files >= 1:
+            break
+    if py_files:
+        py = _python_cmd()
+        ok = _run_tool([*py, "-m", "pytest", "--version"], 20)
+        if not ok:
+            if _run_tool([*py, "-m", "pip", "install", "pytest"], 180):
+                installed.append("pytest")
+                ok = _run_tool([*py, "-m", "pytest", "--version"], 20)
+        if ok:
+            checks.append({"name": "pytest", "ok": True, "detail": "available"})
+        else:
+            missing.append("pytest (Python test runner)")
+            checks.append({"name": "pytest", "ok": False,
+                           "detail": "missing and could not be installed"})
+        has_pyinstaller = _run_tool([*py, "-m", "PyInstaller", "--version"], 20)
+        checks.append({"name": "pyinstaller", "ok": has_pyinstaller,
+                       "detail": "available" if has_pyinstaller
+                       else "not installed (build stage will install it)"})
+    if (root / "package.json").is_file():
+        for tool in ("node", "npm"):
+            found = shutil.which(tool)
+            if found:
+                checks.append({"name": tool, "ok": True, "detail": found})
+            else:
+                missing.append(tool)
+                checks.append({"name": tool, "ok": False,
+                               "detail": "not found on PATH"})
+    report = "; ".join(f"{c['name']}: {c['detail']}" for c in checks)
+    return {"ok": not missing, "checks": checks, "installed": installed,
+            "missing": missing, "report": report}
+
+
+def _audit_findings_from_error(summary: str) -> list[str]:
+    text = str(summary or "")
+    if "Audit failed" not in text and "Held-out acceptance tests failed" not in text:
+        return []
+    parts = re.findall(r"\[(?:low|medium|high|critical)\]\s*([^;\n]+)", text)
+    if not parts:
+        tail = text.split("Audit failed:", 1)[-1].strip()
+        return [tail[:400]] if tail else []
+    return [p.strip()[:400] for p in parts if p.strip()][:2]
+
+
+def _adapt_plan_after_audit(plan: dict, task: dict,
+                            summary: str) -> list[str]:
+    """Turn audit findings into follow-up tasks in the plan graph."""
+    findings = _audit_findings_from_error(summary)
+    if not findings:
+        return []
+    tasks = plan.get("tasks") or []
+    if len(tasks) >= 12 or int(task.get("followups_created") or 0) >= 2:
+        return []
+    existing_ids = {str(t.get("id")) for t in tasks}
+    new_tasks: list[dict] = []
+    for finding in findings[:2]:
+        n = 1
+        while f"{task['id']}f{n}" in existing_ids:
+            n += 1
+        fid = f"{task['id']}f{n}"
+        existing_ids.add(fid)
+        new_tasks.append({
+            "id": fid,
+            "title": f"Fix audit finding: {finding[:60]}",
+            "workspace": task.get("workspace") or plan.get("workspace"),
+            "profile_id": task.get("profile_id") or plan.get("profile_id") or "forge",
+            "task": (
+                f"Fix this audit finding from the previous attempt in this project: {finding}\n"
+                f"Original task: {task.get('original_task') or task.get('task') or ''}\n"
+                "Make the required behaviour work, keep all tests passing, and "
+                "add a regression test for the missing behaviour."),
+            "original_task": finding,
+            "depends_on": [task["id"]],
+            "status": "pending", "run_id": None, "attempts": 0, "error": "",
+            "agent_models": dict(task.get("agent_models") or {}),
+            "coder_models": list(task.get("coder_models") or []),
+        })
+    if not new_tasks:
+        return []
+    new_ids = [t["id"] for t in new_tasks]
+    tasks.extend(new_tasks)
+    new_id_set = set(new_ids)
+    for other in tasks:
+        if other.get("id") in new_id_set:
+            continue
+        deps = other.get("depends_on") or []
+        if task["id"] in deps:
+            for fid in new_ids:
+                if fid not in deps:
+                    deps.append(fid)
+            other["depends_on"] = deps
+    task["status"] = "success"
+    task["run_id"] = None
+    task["error"] = f"followed up by {', '.join(new_ids)}: {summary[:300]}"
+    task["followups_created"] = int(task.get("followups_created") or 0) + len(new_tasks)
+    return new_ids
 
 
 def _uses_exclusive(task: dict) -> bool:
@@ -496,6 +721,137 @@ def _record_retro(goal: str, status: str, error: str = "",
         pass
 
 
+def _append_global_lesson(line: str) -> None:
+    path = _global_lessons_path()
+    try:
+        existing = (path.read_text(encoding="utf-8").splitlines()
+                    if path.exists() else [])
+        if line in existing:
+            return
+        lines = [l for l in existing if l.strip()] + [line]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(lines[-60:]) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+async def _generate_regression_test(workspace: str, description: str,
+                                    model: Optional[str] = None
+                                    ) -> Optional[str]:
+    """Ask the planner model for a stdlib-unittest regression test."""
+    model = (model or os.environ.get("SYRUDAS_ORCHESTRATOR_MODEL")
+             or _PLANNER_MODEL)
+    try:
+        from .model_loader import _loader_dir, _loader_port
+        port = _loader_port(_loader_dir())
+    except Exception:
+        return None
+    root = Path(workspace)
+    files: list[str] = []
+    for p in sorted(root.rglob("*.py")):
+        rel = str(p.relative_to(root)).replace("\\", "/")
+        low = rel.lower()
+        if any(part in low for part in (
+                "runs/", "tests/", "test_", "_test.py", "__pycache__",
+                ".venv/", "node_modules/", "site-packages/")):
+            continue
+        files.append(rel)
+        if len(files) >= 30:
+            break
+    snippets: list[str] = []
+    for rel in files[:6]:
+        try:
+            text = (root / rel).read_text(encoding="utf-8", errors="replace")[:2500]
+        except OSError:
+            continue
+        snippets.append(f"--- {rel} ---\n{text}")
+    system = (
+        "You write ONE Python stdlib `unittest` regression test that reproduces "
+        "a reported bug in this project.\n"
+        "Return ONLY JSON: {\"files\": [{\"path\": \"tests/test_regression_"
+        "<slug>.py\", \"content\": \"...\"}], \"notes\": \"...\"}\n"
+        "Rules: use unittest only, no third-party imports; start the file with "
+        "`import os, sys; sys.path.insert(0, os.getcwd())`; test the "
+        "user-visible bug described; import ONLY real APIs shown in the source "
+        "excerpts; keep it fast, headless and hermetic; no prose outside JSON."
+    )
+    user = json.dumps({
+        "bug_report": description,
+        "workspace_files": files,
+        "source_excerpts": "\n\n".join(snippets),
+    }, ensure_ascii=False)
+    payload = {
+        "model": model,
+        "messages": [{"role": "system", "content": system},
+                     {"role": "user", "content": user}],
+        "temperature": 0.2, "max_tokens": 1600, "stream": False,
+    }
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=8.0)) as client:
+            resp = await client.post(
+                f"http://127.0.0.1:{port}/v1/chat/completions", json=payload)
+            resp.raise_for_status()
+            data = resp.json()
+        raw = (data.get("choices") or [{}])[0].get("message", {}).get("content", "")
+        parsed = _extract_json(raw)
+        if not isinstance(parsed, dict):
+            return None
+        written = []
+        for f in parsed.get("files") or []:
+            if not isinstance(f, dict) or not f.get("content"):
+                continue
+            rel = str(f.get("path") or "").replace("\\", "/").lstrip("/")
+            if not rel.startswith("tests/") or not rel.endswith(".py"):
+                continue
+            if ".." in rel.split("/"):
+                continue
+            content = str(f.get("content") or "")
+            try:
+                compile(content, rel, "exec")
+            except SyntaxError:
+                continue
+            target = root / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+            written.append(rel)
+        return written[0] if written else None
+    except Exception:
+        return None
+
+
+async def report_bug(workspace: Optional[str], description: str,
+                     project: Optional[str] = None,
+                     profile_id: Optional[str] = None) -> dict:
+    """Record a user bug report, add a regression test, reopen a fix task."""
+    desc = " ".join((description or "").split())
+    if not desc:
+        raise HTTPException(400, "A bug description is required")
+    ws = resolve_project_workspace(project, workspace)
+    if not ws:
+        raise HTTPException(400, "A project folder or name is required")
+    date = time.strftime("%Y-%m-%d")
+    _append_global_lesson(f"- [{date}] bug-report: {desc[:220]}")
+    pmd = Path(ws) / "PROJECT.md"
+    try:
+        existing = (pmd.read_text(encoding="utf-8", errors="replace")
+                    if pmd.exists() else "# Project\n")
+        pmd.write_text(existing.rstrip()
+                       + f"\n\n## Reported Bug ({date})\n{desc}\n",
+                       encoding="utf-8")
+    except OSError:
+        pass
+    test_path = None
+    try:
+        test_path = await _generate_regression_test(ws, desc)
+    except Exception:
+        test_path = None
+    goal = f"Fix this reported bug and keep the regression test passing: {desc}"
+    session = await start(goal, workspace=ws, profile_id=profile_id,
+                          decompose=True)
+    return {"ok": True, "workspace": ws, "regression_test": test_path,
+            "session": session, "lesson": desc}
+
+
 async def resolve_workspace(workspace: Optional[str]) -> str:
     if workspace and workspace.strip():
         return workspace.strip()
@@ -727,6 +1083,15 @@ async def _supervise(session_id: str, first_run_id: str) -> None:
             if session is None:
                 return
             if status == "success":
+                snap = (session.get("plan") or {}).get("snapshot_dir")
+                if snap and Path(snap).is_dir():
+                    try:
+                        _workspace_diff(Path(snap), session["workspace"],
+                                        session_id, "single",
+                                        int(session.get("attempts") or 1))
+                        shutil.rmtree(snap, ignore_errors=True)
+                    except Exception:
+                        pass
                 await db.update_orchestrator_run(session_id, status="success",
                                                  error="")
                 _record_retro(session.get("goal", ""), "success",
@@ -746,6 +1111,15 @@ async def _supervise(session_id: str, first_run_id: str) -> None:
                 return
             run_row = await db.get_swarm_run(run_id)
             summary = (run_row or {}).get("error_summary") or ""
+            snap = plan.get("snapshot_dir")
+            if snap and Path(snap).is_dir():
+                try:
+                    _workspace_diff(Path(snap), session["workspace"],
+                                    session_id, "single",
+                                    int(session.get("attempts") or 1))
+                    _restore_workspace(Path(snap), session["workspace"])
+                except Exception:
+                    pass
             sig = _error_signature(summary)
             if not _run_made_changes(run_row):
                 sig = "no-diff:" + sig
@@ -872,6 +1246,12 @@ async def _plan_loop(session_id: str) -> None:
                     continue
                 if _uses_exclusive(task) and running:
                     continue
+                attempt_no = int(task.get("attempts") or 0) + 1
+                snap = _snapshot_workspace(workspace, session_id,
+                                           str(task["id"]), attempt_no)
+                if snap:
+                    task["snapshot_dir"] = str(snap)
+                    task["snapshot_attempt"] = attempt_no
                 try:
                     row, _active = await start_swarm_run(
                         task.get("task") or task.get("original_task") or "",
@@ -879,7 +1259,13 @@ async def _plan_loop(session_id: str) -> None:
                         task.get("coder_models") or None)
                 except HTTPException as exc:
                     if getattr(exc, "status_code", None) == 409:
+                        if snap:
+                            shutil.rmtree(snap, ignore_errors=True)
+                            task["snapshot_dir"] = None
                         continue
+                    if task.get("snapshot_dir"):
+                        shutil.rmtree(task["snapshot_dir"], ignore_errors=True)
+                        task["snapshot_dir"] = None
                     task["error"] = str(exc.detail)[:500]
                     task["status"] = "pending"
                     changed = True
@@ -916,6 +1302,16 @@ async def _plan_loop(session_id: str) -> None:
                     continue
                 rstatus = str(row.get("status") or "failed")
                 if rstatus == "success":
+                    snap = task.get("snapshot_dir")
+                    if snap and Path(snap).is_dir():
+                        try:
+                            _workspace_diff(Path(snap), workspace, session_id,
+                                            str(task["id"]),
+                                            int(task.get("snapshot_attempt") or 1))
+                            shutil.rmtree(snap, ignore_errors=True)
+                        except Exception:
+                            pass
+                    task["snapshot_dir"] = None
                     task["status"] = "success"
                     task["error"] = ""
                     changed = True
@@ -926,6 +1322,34 @@ async def _plan_loop(session_id: str) -> None:
                 else:
                     summary = row.get("error_summary") or ""
                     original = task.get("original_task") or task.get("task") or ""
+                    ws_task = task.get("workspace") or session["workspace"]
+                    new_ids = _adapt_plan_after_audit(plan, task, summary)
+                    if new_ids:
+                        snap = task.get("snapshot_dir")
+                        if snap and Path(snap).is_dir():
+                            try:
+                                _workspace_diff(Path(snap), ws_task, session_id,
+                                                str(task["id"]),
+                                                int(task.get("snapshot_attempt") or 1))
+                                shutil.rmtree(snap, ignore_errors=True)
+                            except Exception:
+                                pass
+                        task["snapshot_dir"] = None
+                        changed = True
+                        log.info("[orchestrator %s] task %s adapted: follow-up %s",
+                                 session_id[:8], task["id"], ", ".join(new_ids))
+                        continue
+                    snap = task.get("snapshot_dir")
+                    if snap and Path(snap).is_dir():
+                        try:
+                            _workspace_diff(Path(snap), ws_task, session_id,
+                                            str(task["id"]),
+                                            int(task.get("snapshot_attempt") or 1))
+                            _restore_workspace(Path(snap), ws_task)
+                            shutil.rmtree(snap, ignore_errors=True)
+                        except Exception:
+                            pass
+                    task["snapshot_dir"] = None
                     sig = _error_signature(summary)
                     if not _run_made_changes(row):
                         sig = "no-diff:" + sig
@@ -1068,6 +1492,12 @@ async def start(goal: str, workspace: Optional[str] = None,
         raise HTTPException(400, "A goal is required")
     profile = choose_profile(goal, profile_id)
     workspace = await resolve_workspace(workspace)
+    preflight = preflight_project(workspace, goal)
+    if not preflight["ok"]:
+        detail = "Toolchain preflight failed: " + ", ".join(preflight["missing"])
+        if preflight.get("report"):
+            detail += " (" + preflight["report"] + ")"
+        raise HTTPException(400, detail)
     profiles = _profiles()
     if profile_id is None and agent_models is None and coder_models is None:
         # The goal-keyword pick can name a profile the live loader cannot
@@ -1102,6 +1532,7 @@ async def start(goal: str, workspace: Optional[str] = None,
             "task": goal,
             "workspace": workspace,
             "started_at": time.time(),
+            "preflight": preflight,
             "strategy": "approved-plan" if plan_override else "llm-decompose",
             "planner_model": planner_model or os.environ.get(
                 "SYRUDAS_ORCHESTRATOR_MODEL") or _PLANNER_MODEL,
@@ -1130,11 +1561,16 @@ async def start(goal: str, workspace: Optional[str] = None,
         "task": goal,
         "workspace": workspace,
         "started_at": time.time(),
+        "preflight": preflight,
         "strategy": "retry-failed-run-with-summary",
         "agent_models": use_agents,
         "coder_models": use_coders,
     }
     session = await db.create_orchestrator_run(goal, workspace, profile["id"], plan)
+    snap = _snapshot_workspace(workspace, session["id"], "single", 1)
+    if snap:
+        plan["snapshot_dir"] = str(snap)
+        await db.update_orchestrator_run(session["id"], plan=plan)
     try:
         row, _active = await start_swarm_run(
             goal, workspace, use_agents, use_coders)

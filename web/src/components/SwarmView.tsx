@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { swarmChat, swarmModels, swarmRun, swarmRuns, swarmStatus, swarmStopRun, swarmPickFolder, swarmOpenFolder, swarmOpenPath, swarmReport, loaderStatus, startBackend, orchestratorStart, orchestratorLaunch, orchestratorPlan, orchestratorRun, orchestratorRuns, orchestratorResolve, orchestratorMemory, orchestratorSaveMemory, orchestratorSaveLessons, orchestratorTaskAction, orchestratorStop, type SwarmProfile, type OrchestratorTask, type OrchestratorPlan, type OrchestratorSession, type OrchestratorMemory, type LoaderStatus } from '../api'
+import { swarmChat, swarmModels, swarmRun, swarmRuns, swarmStatus, swarmStopRun, swarmPickFolder, swarmOpenFolder, swarmOpenPath, swarmReport, loaderStatus, startBackend, orchestratorStart, orchestratorLaunch, orchestratorPlan, orchestratorRun, orchestratorRuns, orchestratorResolve, orchestratorMemory, orchestratorSaveMemory, orchestratorSaveLessons, orchestratorReportBug, orchestratorTaskAction, orchestratorStop, type SwarmProfile, type OrchestratorTask, type OrchestratorPlan, type OrchestratorSession, type OrchestratorMemory, type LoaderStatus } from '../api'
 
 interface RunReport {
   success?: boolean
@@ -327,6 +327,9 @@ export default function SwarmView({
     () => localStorage.getItem('syrudas.notifySound') !== '0',
   )
   const [toast, setToast] = useState<{ text: string; kind: 'ok' | 'err' } | null>(null)
+  const [bugOpen, setBugOpen] = useState(false)
+  const [bugText, setBugText] = useState('')
+  const [bugBusy, setBugBusy] = useState(false)
   const [modelsFetched, setModelsFetched] = useState(false)
   const startedAtRef = useRef<number | null>(null)
   const notifiedRef = useRef<Set<string>>(new Set())
@@ -984,6 +987,32 @@ export default function SwarmView({
     a.download = `swarm-events-${Date.now()}.log`
     a.click()
     URL.revokeObjectURL(url)
+  }
+
+  async function submitBugReport() {
+    const desc = bugText.trim()
+    const ws = runWorkspace || resolvedProject?.workspace || project.trim()
+    if (!desc || !ws || bugBusy) return
+    setBugBusy(true)
+    setError('')
+    try {
+      const res = await orchestratorReportBug(
+        ws, desc, project.trim() || undefined, profileId,
+      )
+      applySession(res.session)
+      onOrchestratorStarted?.(res.session.id)
+      if (res.session.current_run_id) onRunStarted?.(res.session.current_run_id)
+      onRunsChanged?.()
+      setBugOpen(false)
+      setBugText('')
+      showToast(
+        `✓ Bug reported — fix task started${res.regression_test ? ` (${res.regression_test})` : ''}`,
+      )
+    } catch (e) {
+      setError(String(e))
+    } finally {
+      setBugBusy(false)
+    }
   }
 
   async function taskAction(taskId: string, action: 'skip' | 'retry' | 'cancel') {
@@ -1818,6 +1847,50 @@ export default function SwarmView({
                   </button>
                 ))}
               </span>
+            )}
+          </div>
+        )}
+
+        {(runWorkspace || resolvedProject?.workspace) && (
+          <div className="swarm-bug-report">
+            {!bugOpen ? (
+              <button
+                type="button"
+                className="btn btn-compact"
+                onClick={() => setBugOpen(true)}
+                title="Report a bug found in this project and reopen a fix task"
+              >
+                Report bug
+              </button>
+            ) : (
+              <div className="swarm-memory-edit">
+                <textarea
+                  value={bugText}
+                  rows={2}
+                  placeholder="Describe the bug you found…"
+                  onChange={(e) => setBugText(e.target.value)}
+                />
+                <div className="swarm-launch-actions">
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={bugBusy || !bugText.trim()}
+                    onClick={() => void submitBugReport()}
+                  >
+                    {bugBusy ? 'Reporting…' : 'Report & reopen fix'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      setBugOpen(false)
+                      setBugText('')
+                    }}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
             )}
           </div>
         )}
