@@ -100,6 +100,68 @@ def test_launch_requires_project_and_starts_decomposed_plan(tmp_path, monkeypatc
     assert captured["plan_override"] is None
 
 
+def test_escalation_rotates_coder_or_switches_profile():
+    profiles = orchestrator._profiles()
+    task = {"profile_id": "forge", "coder_models": ["a", "b"],
+            "agent_models": {"coder": "a"}}
+    assert "rotated" in orchestrator._escalate_config(task, profiles)
+    assert task["coder_models"] == ["b", "a"]
+    assert task["agent_models"]["coder"] == "b"
+    task2 = {"profile_id": "forge", "coder_models": ["only"],
+             "agent_models": {}}
+    assert "heavy-coding" in orchestrator._escalate_config(task2, profiles)
+    assert task2["profile_id"] == "heavy-coding"
+
+
+def test_plan_loop_escalates_on_repeated_identical_failure(monkeypatch):
+    store = {"orch1": {
+        "id": "orch1", "goal": "g", "workspace": "W", "profile_id": "forge",
+        "status": "running", "error": "", "attempts": 0, "run_ids": ["r1"],
+        "current_run_id": "r1",
+        "plan": {"started_at": 0, "tasks": [{
+            "id": "t1", "title": "A", "workspace": "W",
+            "profile_id": "forge", "task": "do A", "original_task": "do A",
+            "depends_on": [], "status": "running", "run_id": "r1",
+            "attempts": 1, "error": "", "agent_models": {"coder": "a"},
+            "coder_models": ["a", "b"]}]},
+    }}
+    started = []
+    ids = iter(["r2", "r3"])
+
+    async def get(sid):
+        return store.get(sid)
+
+    async def update(sid, **fields):
+        store[sid].update(fields)
+
+    async def get_swarm_run(rid):
+        if rid == "r3":
+            return {"id": rid, "status": "success", "error_summary": ""}
+        return {"id": rid, "status": "failed", "error_summary": "boom",
+                "events": ""}
+
+    async def fake_start(message, workspace, agent_models, coder_models):
+        started.append(message)
+        return {"id": next(ids)}, None
+
+    async def fake_sleep(_):
+        return None
+
+    monkeypatch.setattr(orchestrator.db, "get_orchestrator_run", get)
+    monkeypatch.setattr(orchestrator.db, "update_orchestrator_run", update)
+    monkeypatch.setattr(orchestrator.db, "get_swarm_run", get_swarm_run)
+    monkeypatch.setattr(orchestrator, "start_swarm_run", fake_start)
+    monkeypatch.setattr(orchestrator, "_active_run_in_workspace", lambda ws: False)
+    monkeypatch.setattr(orchestrator.asyncio, "sleep", fake_sleep)
+
+    asyncio.run(orchestrator._plan_loop("orch1"))
+    assert store["orch1"]["status"] == "success"
+    assert len(started) == 2
+    assert "STUCK ESCALATION" in started[1]
+    assert "rotated coder model to b" in started[1]
+    assert store["orch1"]["plan"]["tasks"][0]["coder_models"] == ["b", "a"]
+
+
 def test_record_retro_writes_global_lessons(tmp_path, monkeypatch):
     monkeypatch.setattr(orchestrator, "DATA_DIR", tmp_path)
     orchestrator._record_retro("build app", "failed", "boom", 3)

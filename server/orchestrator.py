@@ -45,6 +45,54 @@ _STOPPING: set[str] = set()
 _EVOLUTION_TASKS: set[asyncio.Task] = set()
 
 
+def _error_signature(text: str) -> str:
+    norm = re.sub(r"\d+", "#", " ".join(str(text or "").lower().split()))
+    return norm[:220]
+
+
+def _run_made_changes(row: Optional[dict]) -> bool:
+    """True when the child run wrote any file (evidence of forward progress)."""
+    if not row:
+        return True
+    for line in str(row.get("events") or "").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(ev, dict):
+            continue
+        if ev.get("type") == "file_written":
+            return True
+        if ev.get("type") in ("result", "run_end"):
+            fw = ev.get("files_written")
+            if isinstance(fw, list) and fw:
+                return True
+    return False
+
+
+def _escalate_config(holder: dict, profiles: list[dict]) -> str:
+    """Rotate coder models or switch to the heavy-coding profile."""
+    coders = [c for c in (holder.get("coder_models") or []) if c]
+    if len(coders) > 1:
+        rotated = coders[1:] + coders[:1]
+        holder["coder_models"] = rotated
+        if isinstance(holder.get("agent_models"), dict):
+            holder["agent_models"] = {**holder["agent_models"],
+                                      "coder": rotated[0]}
+        return f"rotated coder model to {rotated[0]}"
+    current = holder.get("profile_id")
+    heavy = next((p for p in profiles if p["id"] == "heavy-coding"), None)
+    if heavy and current != "heavy-coding":
+        holder["profile_id"] = "heavy-coding"
+        holder["agent_models"] = dict(heavy.get("agent_models") or {})
+        holder["coder_models"] = list(heavy.get("coder_models") or [])
+        return "switched profile to heavy-coding"
+    return ""
+
+
 def _uses_exclusive(task: dict) -> bool:
     used = set((task.get("agent_models") or {}).values())
     used.update(task.get("coder_models") or [])
@@ -670,6 +718,9 @@ async def _wait_for_workspace(workspace: str, session_id: str) -> bool:
 async def _supervise(session_id: str, first_run_id: str) -> None:
     try:
         run_id = first_run_id
+        error_history: list[str] = []
+        last_sig = ""
+        stuck_count = 0
         while True:
             status = await _wait_for_run(session_id, run_id)
             session = await db.get_orchestrator_run(session_id)
@@ -695,7 +746,28 @@ async def _supervise(session_id: str, first_run_id: str) -> None:
                 return
             run_row = await db.get_swarm_run(run_id)
             summary = (run_row or {}).get("error_summary") or ""
-            message = _followup_message(session["goal"], status, summary)
+            sig = _error_signature(summary)
+            if not _run_made_changes(run_row):
+                sig = "no-diff:" + sig
+            error_history.append(sig)
+            error_history = error_history[-4:]
+            stuck_count = stuck_count + 1 if sig == last_sig else 1
+            last_sig = sig
+            oscillating = (len(error_history) >= 3
+                           and error_history[-1] == error_history[-3])
+            prefix = ""
+            if stuck_count >= 2 or oscillating:
+                action = _escalate_config(plan, _profiles())
+                if action:
+                    await db.update_orchestrator_run(session_id, plan=plan)
+                    prefix = (
+                        f"STUCK ESCALATION ({action}): the previous attempts "
+                        f"failed with the same/no-progress result {stuck_count} "
+                        "time(s). Change approach; do not repeat the same fix. ")
+                    stuck_count = 0
+                    error_history = []
+                    last_sig = ""
+            message = prefix + _followup_message(session["goal"], status, summary)
             try:
                 row, _active = await start_swarm_run(
                     message, session["workspace"],
@@ -854,7 +926,36 @@ async def _plan_loop(session_id: str) -> None:
                 else:
                     summary = row.get("error_summary") or ""
                     original = task.get("original_task") or task.get("task") or ""
-                    task["task"] = _followup_message(original, rstatus, summary)
+                    sig = _error_signature(summary)
+                    if not _run_made_changes(row):
+                        sig = "no-diff:" + sig
+                    history = list(task.get("error_history") or [])
+                    history.append(sig)
+                    history = history[-4:]
+                    task["error_history"] = history
+                    same = (int(task.get("stuck_count") or 0) + 1
+                            if sig == task.get("last_error_sig") else 1)
+                    task["last_error_sig"] = sig
+                    task["stuck_count"] = same
+                    oscillating = (len(history) >= 3
+                                   and history[-1] == history[-3])
+                    prefix = ""
+                    if same >= 2 or oscillating:
+                        action = _escalate_config(task, _profiles())
+                        if action:
+                            task["escalations"] = int(task.get("escalations") or 0) + 1
+                            prefix = (
+                                f"STUCK ESCALATION ({action}): the previous "
+                                f"attempts failed with the same/no-progress "
+                                f"result {same} time(s). Change approach; do "
+                                "not repeat the same fix. ")
+                            task["stuck_count"] = 0
+                            task["error_history"] = []
+                            task["last_error_sig"] = ""
+                            log.info("[orchestrator %s] task %s escalated: %s",
+                                     session_id[:8], task["id"], action)
+                    task["task"] = prefix + _followup_message(
+                        original, rstatus, summary)
                     task["status"] = "pending"
                     task["run_id"] = None
                     task["error"] = summary[:500]
