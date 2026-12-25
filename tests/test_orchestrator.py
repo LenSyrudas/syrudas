@@ -75,13 +75,12 @@ def test_retry_requeues_failed_tasks(monkeypatch):
 def test_launch_requires_project_and_starts_decomposed_plan(tmp_path, monkeypatch):
     captured = {}
 
-    async def fake_start(goal, workspace, profile_id, max_runs, agent_models,
-                        coder_models, decompose, planner_model, plan_override,
-                        max_total_runs, max_seconds, autonomous=False):
+    async def fake_start(goal, workspace, profile_id, agent_models,
+                        coder_models, decompose, planner_model,
+                        plan_override=None):
         captured.update({
             "goal": goal, "workspace": workspace, "decompose": decompose,
-            "plan_override": plan_override, "max_total_runs": max_total_runs,
-            "max_seconds": max_seconds, "autonomous": autonomous,
+            "plan_override": plan_override,
         })
         return {"id": "o1", "workspace": workspace}
 
@@ -99,7 +98,6 @@ def test_launch_requires_project_and_starts_decomposed_plan(tmp_path, monkeypatc
     assert captured["goal"] == "build the game"
     assert captured["decompose"] is True
     assert captured["plan_override"] is None
-    assert captured["autonomous"] is True
 
 
 def test_choose_profile_keywords_and_validation():
@@ -162,7 +160,7 @@ def test_start_creates_session_and_first_run(monkeypatch):
 
     async def main():
         session = await orchestrator.start("fix the build", workspace="W",
-                                           profile_id="forge", max_runs=2)
+                                           profile_id="forge")
         task = orchestrator._TASKS.get("orch1")
         if task:
             await task
@@ -172,7 +170,6 @@ def test_start_creates_session_and_first_run(monkeypatch):
     assert session["current_run_id"] == "run1"
     assert session["run_ids"] == ["run1"]
     assert session["attempts"] == 1
-    assert session["plan"]["max_runs"] == 2
     assert session["plan"]["agent_models"]
 
 
@@ -456,13 +453,12 @@ def test_preview_reports_the_profile_start_would_run(monkeypatch):
                                                  "gpt-oss-20b"}
 
 
-def test_plan_loop_autonomous_keeps_retrying_past_budgets(monkeypatch):
+def test_plan_loop_keeps_retrying_until_success(monkeypatch):
     store = {"orch1": {
         "id": "orch1", "goal": "g", "workspace": "W1", "profile_id": "forge",
         "status": "running", "error": "", "attempts": 99, "run_ids": ["r1"],
         "current_run_id": "r1",
-        "plan": {"max_runs": 1, "max_total_runs": 1, "max_seconds": 1,
-                 "autonomous": True, "started_at": 0,
+        "plan": {"started_at": 0,
                  "tasks": [{
                      "id": "t1", "title": "A", "workspace": "W1",
                      "profile_id": "forge", "task": "do A",
@@ -501,12 +497,11 @@ def test_plan_loop_autonomous_keeps_retrying_past_budgets(monkeypatch):
     assert store["orch1"]["status"] == "success"
 
 
-def test_plan_loop_respects_total_run_budget(monkeypatch):
+def test_plan_loop_runs_until_done_without_budget_limits(monkeypatch):
     store = {"orch1": {
         "id": "orch1", "goal": "g", "workspace": "W", "profile_id": "forge",
         "status": "running", "error": "",
-        "plan": {"max_runs": 2, "max_total_runs": 1, "max_seconds": 0,
-                 "attempts": 0, "started_at": 0,
+        "plan": {"started_at": 0,
                  "tasks": [
                      {"id": "t1", "title": "A", "workspace": "W",
                       "profile_id": "forge", "task": "do A",
@@ -518,30 +513,40 @@ def test_plan_loop_respects_total_run_budget(monkeypatch):
     }}
 
     async def get(sid):
-        return dict(store[sid])
+        return store.get(sid)
 
     async def update(sid, **fields):
         store[sid].update(fields)
 
+    async def get_swarm_run(rid):
+        return {"id": rid, "status": "success", "error_summary": ""}
+
+    async def fake_start(message, workspace, agent_models, coder_models):
+        return {"id": "r2"}, None
+
     monkeypatch.setattr(orchestrator.db, "get_orchestrator_run", get)
     monkeypatch.setattr(orchestrator.db, "update_orchestrator_run", update)
+    monkeypatch.setattr(orchestrator.db, "get_swarm_run", get_swarm_run)
+    monkeypatch.setattr(orchestrator, "start_swarm_run", fake_start)
+    monkeypatch.setattr(orchestrator, "_active_run_in_workspace", lambda ws: False)
 
     asyncio.run(orchestrator._plan_loop("orch1"))
-    assert store["orch1"]["status"] == "failed"
-    assert "budget" in store["orch1"]["error"].lower()
-    assert store["orch1"]["plan"]["tasks"][0]["status"] == "skipped"
+    assert store["orch1"]["status"] == "success"
+    assert store["orch1"]["plan"]["tasks"][0]["status"] == "success"
 
 
-def test_supervisor_stops_when_budget_exhausted(monkeypatch):
+def test_supervisor_keeps_retrying_until_success(monkeypatch):
     store = {"orch1": {
         "id": "orch1", "goal": "g", "workspace": "W", "profile_id": "forge",
         "status": "running", "error": "",
-        "plan": {"max_runs": 1}, "current_run_id": "run1",
-        "run_ids": ["run1"], "attempts": 1,
+        "plan": {"agent_models": {}, "coder_models": []},
+        "current_run_id": "run1", "run_ids": ["run1"], "attempts": 1,
     }}
+    started = []
+    waits = iter(["failed", "success"])
 
     async def get(sid):
-        return dict(store[sid])
+        return store.get(sid)
 
     async def update(sid, **fields):
         store[sid].update(fields)
@@ -550,14 +555,23 @@ def test_supervisor_stops_when_budget_exhausted(monkeypatch):
         return {"id": rid, "status": "failed", "error_summary": "boom"}
 
     async def fake_wait_run(sid, rid):
-        return "failed"
+        return next(waits)
+
+    async def fake_start(message, workspace, agent_models, coder_models):
+        started.append(message)
+        return {"id": "r2"}, None
+
+    async def fake_wait_ws(workspace, sid):
+        return True
 
     monkeypatch.setattr(orchestrator.db, "get_orchestrator_run", get)
     monkeypatch.setattr(orchestrator.db, "update_orchestrator_run", update)
     monkeypatch.setattr(orchestrator.db, "get_swarm_run", get_swarm_run)
     monkeypatch.setattr(orchestrator, "_wait_for_run", fake_wait_run)
+    monkeypatch.setattr(orchestrator, "_wait_for_workspace", fake_wait_ws)
+    monkeypatch.setattr(orchestrator, "start_swarm_run", fake_start)
 
     asyncio.run(orchestrator._supervise("orch1", "run1"))
-    assert store["orch1"]["status"] == "failed"
-    assert store["orch1"]["error"] == "boom"
-    assert store["orch1"]["run_ids"] == ["run1"]
+    assert started and "boom" in started[0]
+    assert store["orch1"]["status"] == "success"
+    assert store["orch1"]["run_ids"] == ["run1", "r2"]

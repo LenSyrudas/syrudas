@@ -46,7 +46,7 @@ def test_orchestrator_retries_after_real_child_failure(tmp_path, monkeypatch):
         async def main():
             session = await orchestrator.start(
                 "build the thing", workspace=workspace,
-                profile_id="forge", max_runs=2)
+                profile_id="forge")
             sid = session["id"]
             for _ in range(150):
                 row = await dbmod.get_orchestrator_run(sid)
@@ -99,7 +99,7 @@ def test_decomposed_plan_runs_tasks_in_two_workspaces(tmp_path, monkeypatch):
         async def main():
             session = await orchestrator.start(
                 "two things", workspace=ws1, profile_id="forge",
-                max_runs=2, decompose=True)
+                decompose=True)
             sid = session["id"]
             for _ in range(250):
                 row = await dbmod.get_orchestrator_run(sid)

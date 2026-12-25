@@ -33,7 +33,6 @@ from .routes.swarm import (
 
 log = logging.getLogger(__name__)
 
-MAX_RUNS_LIMIT = 5
 MAX_PLAN_TASKS = 6
 _PLANNER_MODEL = "codestral"
 # Profiles that load a model spanning both GPUs (qwen3-coder-next) must not
@@ -485,19 +484,17 @@ def resolve_project_workspace(project: Optional[str],
 
 async def launch(goal: str, project: Optional[str] = None,
                  workspace: Optional[str] = None,
-                 profile_id: Optional[str] = None, max_runs: int = 2,
+                 profile_id: Optional[str] = None,
                  agent_models: Optional[dict] = None,
                  coder_models: Optional[list[str]] = None,
-                 planner_model: Optional[str] = None,
-                 max_total_runs: int = 6, max_seconds: int = 3600,
-                 autonomous: bool = True) -> dict:
+                 planner_model: Optional[str] = None) -> dict:
     """One-step entry: project + goal -> plan -> start the agent swarm."""
     resolved = resolve_project_workspace(project, workspace)
     if not resolved:
         raise HTTPException(400, "A project folder or name is required")
     return await start(
-        goal, resolved, profile_id, max_runs, agent_models, coder_models,
-        True, planner_model, None, max_total_runs, max_seconds, autonomous)
+        goal, resolved, profile_id, agent_models, coder_models,
+        True, planner_model)
 
 
 def _followup_message(goal: str, status: str, summary: str) -> str:
@@ -557,22 +554,6 @@ async def _supervise(session_id: str, first_run_id: str) -> None:
 
             attempts = int(session.get("attempts") or 0)
             plan = session.get("plan") or {}
-            autonomous = bool(plan.get("autonomous"))
-            max_runs = int(plan.get("max_runs") or 2)
-            max_total = 0 if autonomous else int(plan.get("max_total_runs") or 0)
-            max_seconds = 0.0 if autonomous else float(plan.get("max_seconds") or 0)
-            started_at = float(plan.get("started_at") or time.time())
-            budget_reason = ""
-            if max_total and attempts >= max_total:
-                budget_reason = f"total run budget exceeded ({max_total})"
-            elif max_seconds and time.time() - started_at >= max_seconds:
-                budget_reason = f"orchestrator time budget exceeded ({int(max_seconds)}s)"
-            if not autonomous and (attempts >= max_runs or budget_reason):
-                run_row = await db.get_swarm_run(run_id)
-                reason = budget_reason or (run_row or {}).get("error_summary") or f"run ended {status}"
-                await db.update_orchestrator_run(
-                    session_id, status="failed", error=reason)
-                return
 
             if not await _wait_for_workspace(session["workspace"], session_id):
                 await db.update_orchestrator_run(
@@ -581,17 +562,16 @@ async def _supervise(session_id: str, first_run_id: str) -> None:
             run_row = await db.get_swarm_run(run_id)
             summary = (run_row or {}).get("error_summary") or ""
             message = _followup_message(session["goal"], status, summary)
-            plan = session.get("plan") or {}
             try:
                 row, _active = await start_swarm_run(
                     message, session["workspace"],
                     plan.get("agent_models") or None,
                     plan.get("coder_models") or None)
             except HTTPException as exc:
-                await db.update_orchestrator_run(
-                    session_id, status="failed",
-                    error=f"follow-up could not start: {exc.detail}")
-                return
+                log.warning("[orchestrator %s] follow-up start failed: %s",
+                            session_id[:8], exc.detail)
+                await asyncio.sleep(5)
+                continue
             run_ids = list(session.get("run_ids") or [])
             run_ids.append(row["id"])
             await db.update_orchestrator_run(
@@ -655,25 +635,8 @@ async def _plan_loop(session_id: str) -> None:
                 await db.update_orchestrator_run(
                     session_id, status="failed", error="plan has no tasks")
                 return
-            max_runs = int(plan.get("max_runs") or 2)
-            autonomous = bool(plan.get("autonomous"))
             by_id = {t["id"]: t for t in tasks}
             changed = False
-            max_seconds = 0.0 if autonomous else float(plan.get("max_seconds") or 0)
-            started_at = float(plan.get("started_at") or time.time())
-            if max_seconds and time.time() - started_at >= max_seconds:
-                await _stop_plan_runs(plan)
-                await db.update_orchestrator_run(
-                    session_id, plan=plan, status="failed",
-                    error=f"orchestrator time budget exceeded ({int(max_seconds)}s)")
-                return
-            max_total = 0 if autonomous else int(plan.get("max_total_runs") or 0)
-            if max_total and int(session.get("attempts") or 0) >= max_total:
-                for task in tasks:
-                    if task.get("status") == "pending":
-                        task["status"] = "skipped"
-                        task["error"] = "total run budget exhausted"
-                        changed = True
 
             # A failed dependency blocks everything downstream of it.
             for task in tasks:
@@ -712,12 +675,8 @@ async def _plan_loop(session_id: str) -> None:
                     if getattr(exc, "status_code", None) == 409:
                         continue
                     task["error"] = str(exc.detail)[:500]
-                    if autonomous:
-                        task["status"] = "pending"
-                        changed = True
-                    else:
-                        task["status"] = "failed"
-                        changed = True
+                    task["status"] = "pending"
+                    changed = True
                     continue
                 task["status"] = "running"
                 task["run_id"] = row["id"]
@@ -742,7 +701,8 @@ async def _plan_loop(session_id: str) -> None:
                 run_id = task.get("run_id")
                 row = await db.get_swarm_run(run_id) if run_id else None
                 if row is None:
-                    task["status"] = "failed"
+                    task["status"] = "pending"
+                    task["run_id"] = None
                     task["error"] = "run row missing"
                     changed = True
                     continue
@@ -759,17 +719,12 @@ async def _plan_loop(session_id: str) -> None:
                     changed = True
                 else:
                     summary = row.get("error_summary") or ""
-                    if autonomous or int(task.get("attempts") or 0) < max_runs:
-                        original = task.get("original_task") or task.get("task") or ""
-                        task["task"] = _followup_message(original, rstatus, summary)
-                        task["status"] = "pending"
-                        task["run_id"] = None
-                        task["error"] = summary[:500]
-                        changed = True
-                    else:
-                        task["status"] = "failed"
-                        task["error"] = summary or f"run ended {rstatus}"
-                        changed = True
+                    original = task.get("original_task") or task.get("task") or ""
+                    task["task"] = _followup_message(original, rstatus, summary)
+                    task["status"] = "pending"
+                    task["run_id"] = None
+                    task["error"] = summary[:500]
+                    changed = True
 
             states = [t.get("status") for t in tasks]
             if all(s == "success" for s in states):
@@ -814,7 +769,7 @@ async def _plan_loop(session_id: str) -> None:
 
 
 async def preview(goal: str, workspace: Optional[str] = None,
-                  profile_id: Optional[str] = None, max_runs: int = 2,
+                  profile_id: Optional[str] = None,
                   agent_models: Optional[dict] = None,
                   coder_models: Optional[list[str]] = None,
                   planner_model: Optional[str] = None) -> dict:
@@ -822,7 +777,6 @@ async def preview(goal: str, workspace: Optional[str] = None,
     goal = (goal or "").strip()
     if not goal:
         raise HTTPException(400, "A goal is required")
-    max_runs = max(1, min(MAX_RUNS_LIMIT, int(max_runs or 2)))
     profiles = _profiles()
     profile = choose_profile(goal, profile_id)
     workspace = await resolve_workspace(workspace)
@@ -848,7 +802,6 @@ async def preview(goal: str, workspace: Optional[str] = None,
         "profile_id": profile["id"],
         "profile_name": profile["name"],
         "workspace": workspace,
-        "max_runs": max_runs,
         "planner_model": planner_model or os.environ.get("SYRUDAS_ORCHESTRATOR_MODEL") or _PLANNER_MODEL,
         "agent_models": use_agents,
         "coder_models": use_coders,
@@ -857,15 +810,12 @@ async def preview(goal: str, workspace: Optional[str] = None,
 
 
 async def start(goal: str, workspace: Optional[str] = None,
-                profile_id: Optional[str] = None, max_runs: int = 2,
+                profile_id: Optional[str] = None,
                 agent_models: Optional[dict] = None,
                 coder_models: Optional[list[str]] = None,
                 decompose: bool = False,
                 planner_model: Optional[str] = None,
-                plan_override: Optional[dict] = None,
-                max_total_runs: int = 6,
-                max_seconds: int = 3600,
-                autonomous: bool = False) -> dict:
+                plan_override: Optional[dict] = None) -> dict:
     """Create an orchestration session and start its first child run.
 
     decompose=False keeps the single-run supervisor; decompose=True asks the
@@ -876,9 +826,6 @@ async def start(goal: str, workspace: Optional[str] = None,
     goal = (goal or "").strip()
     if not goal:
         raise HTTPException(400, "A goal is required")
-    max_runs = max(1, min(MAX_RUNS_LIMIT, int(max_runs or 2)))
-    max_total_runs = max(1, min(20, int(max_total_runs or 6)))
-    max_seconds = max(0, int(max_seconds or 0))
     profile = choose_profile(goal, profile_id)
     workspace = await resolve_workspace(workspace)
     profiles = _profiles()
@@ -914,10 +861,6 @@ async def start(goal: str, workspace: Optional[str] = None,
             "profile_name": profile["name"],
             "task": goal,
             "workspace": workspace,
-            "max_runs": max_runs,
-            "max_total_runs": max_total_runs,
-            "max_seconds": max_seconds,
-            "autonomous": bool(autonomous),
             "started_at": time.time(),
             "strategy": "approved-plan" if plan_override else "llm-decompose",
             "planner_model": planner_model or os.environ.get(
@@ -946,10 +889,6 @@ async def start(goal: str, workspace: Optional[str] = None,
         "profile_name": profile["name"],
         "task": goal,
         "workspace": workspace,
-        "max_runs": max_runs,
-        "max_total_runs": max_total_runs,
-        "max_seconds": max_seconds,
-        "autonomous": bool(autonomous),
         "started_at": time.time(),
         "strategy": "retry-failed-run-with-summary",
         "agent_models": use_agents,
@@ -1067,17 +1006,14 @@ async def retry(session_id: str) -> dict:
     return await db.get_orchestrator_run(session_id) or session
 
 
-async def resume_autonomous_sessions() -> int:
-    """Auto-resume autonomous sessions interrupted by an app restart."""
+async def resume_interrupted_sessions() -> int:
+    """Auto-resume sessions interrupted by an app restart."""
     resumed = 0
     try:
         sessions = await db.list_orchestrator_runs()
     except Exception:
         return 0
     for s in sessions:
-        plan = s.get("plan") or {}
-        if not plan.get("autonomous"):
-            continue
         if s.get("status") != "failed":
             continue
         if "restart" not in str(s.get("error") or "").lower():

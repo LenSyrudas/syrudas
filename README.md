@@ -83,9 +83,10 @@ telemetry, no cloud component. The server binds to loopback and refuses anything
   you can also preview and edit each task before starting. Independent tasks fan out
   across distinct workspaces while
   same-workspace work queues behind the workspace lock, tasks that need an exclusive
-  model serialize, failed dependencies skip their dependents, and failed tasks retry
-  with the previous failure summary. Sessions persist in SQLite with total-run and
-  wall-clock budgets, and orphaned sessions are failed at startup.
+  model serialize, cancelled dependencies skip their dependents, and failed tasks
+  retry automatically with the previous failure summary until the project succeeds
+  or you press Stop. Sessions persist in SQLite and interrupted sessions resume
+  automatically at startup.
 - **Knowledge (local RAG)** — index files and folders into a local embedding index; the
   agent's `knowledge_search` tool quotes from them, so you can work with far more text
   than fits a context window. Needs any provider serving an embedding model

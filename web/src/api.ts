@@ -652,7 +652,6 @@ export interface OrchestratorPlan {
   profile_id: string
   profile_name: string
   workspace: string
-  max_runs: number
   planner_model: string
   tasks: OrchestratorTask[]
 }
@@ -666,7 +665,6 @@ export interface OrchestratorSession {
   error: string
   plan: {
     summary?: string
-    max_runs?: number
     tasks?: OrchestratorTask[]
     [key: string]: unknown
   }
@@ -681,16 +679,12 @@ export const orchestratorStart = (
   goal: string,
   workspace?: string,
   profileId?: string,
-  maxRuns = 2,
   agentModels?: Record<string, string>,
   coderModels?: string[],
   decompose = true,
   plannerModel?: string,
   planOverride?: { summary?: string; tasks: OrchestratorTask[] },
-  maxTotalRuns = 6,
-  maxSeconds = 3600,
   project?: string,
-  autonomous = true,
 ) =>
   fetch('/api/orchestrator/start', {
     method: 'POST',
@@ -700,16 +694,12 @@ export const orchestratorStart = (
       project,
       workspace,
       profile_id: profileId && profileId !== 'custom' ? profileId : undefined,
-      max_runs: maxRuns,
       agent_models:
         agentModels && Object.keys(agentModels).length ? agentModels : undefined,
       coder_models: coderModels && coderModels.length ? coderModels : undefined,
       decompose,
       planner_model: plannerModel,
       plan: planOverride,
-      max_total_runs: maxTotalRuns,
-      max_seconds: maxSeconds,
-      autonomous,
     }),
   }).then((r) => json<OrchestratorSession>(r))
 
@@ -718,13 +708,9 @@ export const orchestratorLaunch = (
   project: string,
   workspace?: string,
   profileId?: string,
-  maxRuns = 2,
   agentModels?: Record<string, string>,
   coderModels?: string[],
   plannerModel?: string,
-  maxTotalRuns = 6,
-  maxSeconds = 3600,
-  autonomous = true,
 ) =>
   fetch('/api/orchestrator/launch', {
     method: 'POST',
@@ -734,14 +720,10 @@ export const orchestratorLaunch = (
       project,
       workspace,
       profile_id: profileId && profileId !== 'custom' ? profileId : undefined,
-      max_runs: maxRuns,
       agent_models:
         agentModels && Object.keys(agentModels).length ? agentModels : undefined,
       coder_models: coderModels && coderModels.length ? coderModels : undefined,
       planner_model: plannerModel,
-      max_total_runs: maxTotalRuns,
-      max_seconds: maxSeconds,
-      autonomous,
     }),
   }).then((r) => json<OrchestratorSession>(r))
 
@@ -749,7 +731,6 @@ export const orchestratorPlan = (
   goal: string,
   workspace?: string,
   profileId?: string,
-  maxRuns = 2,
   agentModels?: Record<string, string>,
   coderModels?: string[],
   plannerModel?: string,
@@ -763,7 +744,6 @@ export const orchestratorPlan = (
       project,
       workspace,
       profile_id: profileId && profileId !== 'custom' ? profileId : undefined,
-      max_runs: maxRuns,
       agent_models:
         agentModels && Object.keys(agentModels).length ? agentModels : undefined,
       coder_models: coderModels && coderModels.length ? coderModels : undefined,
@@ -784,10 +764,6 @@ export const orchestratorStop = (id: string) =>
 export const orchestratorDelete = (id: string) =>
   fetch(`/api/orchestrator/runs/${id}`, { method: 'DELETE' })
     .then((r) => json<{ ok: boolean }>(r))
-
-export const orchestratorRetry = (id: string) =>
-  fetch(`/api/orchestrator/runs/${id}/retry`, { method: 'POST' })
-    .then((r) => json<OrchestratorSession>(r))
 
 export interface OrchestratorMemory {
   workspace: string

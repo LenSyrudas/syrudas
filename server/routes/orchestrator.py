@@ -16,15 +16,11 @@ class OrchestratorStart(BaseModel):
     project: Optional[str] = None
     workspace: Optional[str] = None
     profile_id: Optional[str] = None
-    max_runs: int = 2
     agent_models: Optional[dict[str, str]] = None
     coder_models: Optional[list[str]] = None
     decompose: bool = False
     planner_model: Optional[str] = None
     plan: Optional[dict] = None
-    max_total_runs: int = 6
-    max_seconds: int = 3600
-    autonomous: bool = True
 
 
 class OrchestratorLaunch(BaseModel):
@@ -32,13 +28,9 @@ class OrchestratorLaunch(BaseModel):
     project: Optional[str] = None
     workspace: Optional[str] = None
     profile_id: Optional[str] = None
-    max_runs: int = 2
     agent_models: Optional[dict[str, str]] = None
     coder_models: Optional[list[str]] = None
     planner_model: Optional[str] = None
-    max_total_runs: int = 6
-    max_seconds: int = 3600
-    autonomous: bool = True
 
 
 class OrchestratorPlan(BaseModel):
@@ -46,7 +38,6 @@ class OrchestratorPlan(BaseModel):
     project: Optional[str] = None
     workspace: Optional[str] = None
     profile_id: Optional[str] = None
-    max_runs: int = 2
     agent_models: Optional[dict[str, str]] = None
     coder_models: Optional[list[str]] = None
     planner_model: Optional[str] = None
@@ -91,7 +82,7 @@ async def plan(req: OrchestratorPlan):
     if req.project and not workspace:
         workspace = orchestrator.resolve_project_workspace(req.project)
     return await orchestrator.preview(
-        req.goal, workspace, req.profile_id, req.max_runs,
+        req.goal, workspace, req.profile_id,
         req.agent_models, req.coder_models, req.planner_model)
 
 
@@ -99,9 +90,8 @@ async def plan(req: OrchestratorPlan):
 async def launch(req: OrchestratorLaunch):
     """Project + goal -> plan and start the swarm in one call."""
     return await orchestrator.launch(
-        req.goal, req.project, req.workspace, req.profile_id, req.max_runs,
-        req.agent_models, req.coder_models, req.planner_model,
-        req.max_total_runs, req.max_seconds, req.autonomous)
+        req.goal, req.project, req.workspace, req.profile_id,
+        req.agent_models, req.coder_models, req.planner_model)
 
 
 @router.post("/start")
@@ -110,9 +100,9 @@ async def start(req: OrchestratorStart):
     if req.project and not workspace:
         workspace = orchestrator.resolve_project_workspace(req.project)
     session = await orchestrator.start(
-        req.goal, workspace, req.profile_id, req.max_runs,
+        req.goal, workspace, req.profile_id,
         req.agent_models, req.coder_models, req.decompose, req.planner_model,
-        req.plan, req.max_total_runs, req.max_seconds, req.autonomous)
+        req.plan)
     return session
 
 
@@ -133,12 +123,6 @@ async def get_run(session_id: str):
 async def stop_run(session_id: str):
     session = await orchestrator.stop(session_id)
     return {"ok": True, "session": session}
-
-
-@router.post("/runs/{session_id}/retry")
-async def retry_run(session_id: str):
-    session = await orchestrator.retry(session_id)
-    return session
 
 
 class TaskActionBody(BaseModel):

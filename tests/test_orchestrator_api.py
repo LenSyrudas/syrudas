@@ -21,17 +21,16 @@ pytestmark = pytest.mark.skipif(not _OK, reason="fastapi not installed")
 
 
 def test_start_route_returns_session(monkeypatch):
-    async def fake_start(goal, workspace, profile_id, max_runs, *_args):
+    async def fake_start(goal, workspace, profile_id, *_args, **_kwargs):
         return {"id": "o1", "goal": goal, "workspace": workspace,
                 "profile_id": profile_id, "status": "running",
                 "attempts": 1, "current_run_id": "r1",
-                "run_ids": ["r1"], "plan": {"max_runs": max_runs}}
+                "run_ids": ["r1"], "plan": {"tasks": []}}
 
     monkeypatch.setattr(orchestrator, "start", fake_start)
     client = TestClient(app, base_url="http://localhost")
     resp = client.post("/api/orchestrator/start", json={
-        "goal": "fix the build", "workspace": "W", "profile_id": "forge",
-        "max_runs": 2})
+        "goal": "fix the build", "workspace": "W", "profile_id": "forge"})
     assert resp.status_code == 200
     body = resp.json()
     assert body["current_run_id"] == "r1"
@@ -39,11 +38,11 @@ def test_start_route_returns_session(monkeypatch):
 
 
 def test_launch_route_returns_session(monkeypatch):
-    async def fake_launch(goal, project, workspace, profile_id, max_runs, *_args):
+    async def fake_launch(goal, project, workspace, profile_id, *_args, **_kwargs):
         return {"id": "o2", "goal": goal, "project": project, "workspace": workspace,
                 "profile_id": profile_id, "status": "running",
                 "attempts": 1, "current_run_id": "r2",
-                "run_ids": ["r2"], "plan": {"max_runs": max_runs}}
+                "run_ids": ["r2"], "plan": {"tasks": []}}
 
     monkeypatch.setattr(orchestrator, "launch", fake_launch)
     client = TestClient(app, base_url="http://localhost")
@@ -57,12 +56,11 @@ def test_launch_route_returns_session(monkeypatch):
 
 
 def test_preview_route_returns_plan(monkeypatch):
-    async def fake_preview(goal, workspace, profile_id, max_runs,
+    async def fake_preview(goal, workspace, profile_id,
                            agent_models=None, coder_models=None,
                            planner_model=None):
         return {"summary": "one task", "planned": True,
                 "profile_id": profile_id or "forge", "workspace": workspace,
-                "max_runs": max_runs,
                 "tasks": [{"id": "t1", "title": "T", "workspace": workspace,
                            "profile_id": "forge", "task": goal}]}
 
@@ -101,19 +99,6 @@ def test_memory_route(monkeypatch):
     resp = client.get("/api/orchestrator/memory", params={"project": "demo"})
     assert resp.status_code == 200
     assert resp.json()["project_md"] == "# Project\nremembered"
-
-
-def test_retry_route(monkeypatch):
-    async def fake_retry(sid):
-        return {"id": sid, "status": "running", "attempts": 0,
-                "current_run_id": "r3", "run_ids": ["r1", "r3"],
-                "plan": {"max_runs": 2}}
-
-    monkeypatch.setattr(orchestrator, "retry", fake_retry)
-    client = TestClient(app, base_url="http://localhost")
-    resp = client.post("/api/orchestrator/runs/o1/retry")
-    assert resp.status_code == 200
-    assert resp.json()["current_run_id"] == "r3"
 
 
 def test_pick_folder_route(monkeypatch):

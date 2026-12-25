@@ -56,8 +56,8 @@ async def lifespan(app: FastAPI):
     await reconcile_orphan_runs()
     await db.reconcile_orchestrator_runs()
     try:
-        from .orchestrator import resume_autonomous_sessions
-        await resume_autonomous_sessions()
+        from .orchestrator import resume_interrupted_sessions
+        await resume_interrupted_sessions()
     except Exception:
         pass
     # Keep history bounded: terminal runs older than the retention window are

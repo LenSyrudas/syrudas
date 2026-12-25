@@ -178,9 +178,8 @@ jobs, and everything it writes lands in a folder you choose.
 - **Preview plan** asks the planner for the task graph first and lets you edit each
   task's workspace and text before starting. **Direct run** sends one task straight
   to the swarm without the orchestrator.
-- **Run until done** (on by default): the orchestrator retries failed tasks
-  automatically and keeps going until the project succeeds or you press **Stop**.
-  Budget limits are ignored while this is on.
+- **Runs until done**: the orchestrator retries failed tasks automatically and
+  keeps going until the project succeeds or you press **Stop**.
 - **Model settings & workspace override** (collapsed under Advanced): choose a
   model profile, override individual role models, pick the **Orchestrator planner**
   (splits your goal into tasks before the swarm starts) or the **Swarm planner**

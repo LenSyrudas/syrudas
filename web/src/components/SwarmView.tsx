@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { swarmChat, swarmModels, swarmRun, swarmRuns, swarmStatus, swarmStopRun, swarmPickFolder, swarmOpenFolder, swarmOpenPath, swarmReport, loaderStatus, startBackend, orchestratorStart, orchestratorLaunch, orchestratorPlan, orchestratorRun, orchestratorRuns, orchestratorResolve, orchestratorMemory, orchestratorSaveMemory, orchestratorSaveLessons, orchestratorRetry, orchestratorTaskAction, orchestratorStop, type SwarmProfile, type OrchestratorTask, type OrchestratorPlan, type OrchestratorSession, type OrchestratorMemory, type LoaderStatus } from '../api'
+import { swarmChat, swarmModels, swarmRun, swarmRuns, swarmStatus, swarmStopRun, swarmPickFolder, swarmOpenFolder, swarmOpenPath, swarmReport, loaderStatus, startBackend, orchestratorStart, orchestratorLaunch, orchestratorPlan, orchestratorRun, orchestratorRuns, orchestratorResolve, orchestratorMemory, orchestratorSaveMemory, orchestratorSaveLessons, orchestratorTaskAction, orchestratorStop, type SwarmProfile, type OrchestratorTask, type OrchestratorPlan, type OrchestratorSession, type OrchestratorMemory, type LoaderStatus } from '../api'
 
 interface RunReport {
   success?: boolean
@@ -308,7 +308,6 @@ export default function SwarmView({
     error: string
   } | null>(null)
   const [orchTasks, setOrchTasks] = useState<OrchestratorTask[]>([])
-  const [retrying, setRetrying] = useState(false)
   const [taskBusy, setTaskBusy] = useState<string | null>(null)
   const [report, setReport] = useState<RunReport | null>(null)
   const [reportTick, setReportTick] = useState(0)
@@ -320,12 +319,6 @@ export default function SwarmView({
   const [loader, setLoader] = useState<LoaderStatus | null>(null)
   const [preloading, setPreloading] = useState(false)
   const [loaderNote, setLoaderNote] = useState('')
-  const [maxRuns, setMaxRuns] = useState(() => Number(localStorage.getItem('syrudas.maxRuns') ?? '2') || 2)
-  const [maxTotalRuns, setMaxTotalRuns] = useState(() => Number(localStorage.getItem('syrudas.maxTotalRuns') ?? '6') || 6)
-  const [maxSeconds, setMaxSeconds] = useState(() => Number(localStorage.getItem('syrudas.maxSeconds') ?? '3600') || 3600)
-  const [autonomous, setAutonomous] = useState(
-    () => localStorage.getItem('syrudas.autonomous') !== '0',
-  )
   const [soundEnabled, setSoundEnabled] = useState(
     () => localStorage.getItem('syrudas.notifySound') !== '0',
   )
@@ -411,14 +404,11 @@ export default function SwarmView({
       status: s.status,
       error: s.error || '',
     })
-    const maxRuns = Number(s.plan?.max_runs ?? 2)
     const tasks = s.plan?.tasks ?? []
     const done = tasks.filter((t) => t.status === 'success').length
-    const autonomousMode = Boolean((s.plan as { autonomous?: boolean } | undefined)?.autonomous)
     setOrchTasks(tasks)
     setOrchNote(
-      `Orchestrator ${s.status} — attempt ${s.attempts}/${autonomousMode ? '∞' : maxRuns}` +
-        (autonomousMode ? ' · autonomous' : '') +
+      `Orchestrator ${s.status} — attempt ${s.attempts}` +
         (tasks.length ? ` · ${done}/${tasks.length} tasks done` : '') +
         (s.error ? `: ${s.error}` : ''),
     )
@@ -992,26 +982,6 @@ export default function SwarmView({
     URL.revokeObjectURL(url)
   }
 
-  async function retrySession() {
-    const sid = orchDetails?.id || orchSessionId || orchestratorId
-    if (!sid || retrying) return
-    setRetrying(true)
-    setError('')
-    requestNotifyPermission()
-    try {
-      const session = await orchestratorRetry(sid)
-      notifiedRef.current.delete(session.id)
-      applySession(session)
-      onOrchestratorStarted?.(session.id)
-      if (session.current_run_id) onRunStarted?.(session.current_run_id)
-      onRunsChanged?.()
-    } catch (e) {
-      setError(String(e))
-    } finally {
-      setRetrying(false)
-    }
-  }
-
   async function taskAction(taskId: string, action: 'skip' | 'retry' | 'cancel') {
     const sid = orchDetails?.id || orchSessionId || orchestratorId
     if (!sid || taskBusy) return
@@ -1153,13 +1123,9 @@ export default function SwarmView({
         proj,
         workspace.trim() || undefined,
         profileId,
-        maxRuns,
         agentModels,
         coderModels,
         plannerModel,
-        maxTotalRuns,
-        maxSeconds,
-        autonomous,
       )
       notifiedRef.current.delete(session.id)
       applySession(session)
@@ -1189,7 +1155,6 @@ export default function SwarmView({
         msg,
         workspace.trim() || undefined,
         profileId,
-        maxRuns,
         agentModels,
         coderModels,
         plannerModel,
@@ -1295,16 +1260,12 @@ export default function SwarmView({
         msg,
         workspace.trim() || undefined,
         profileId,
-        maxRuns,
         agentModels,
         coderModels,
         true,
         plannerModel,
         { summary: plan.summary, tasks: plan.tasks },
-        maxTotalRuns,
-        maxSeconds,
         proj || undefined,
-        autonomous,
       )
       setPlanPreview(null)
       notifiedRef.current.delete(session.id)
@@ -1425,10 +1386,7 @@ export default function SwarmView({
   const currentLabel = activeTask
     ? `Task: ${activeTask.title}`
     : activeStage ? `Stage: ${STAGE_LABELS[activeStage.name] ?? activeStage.name}` : ''
-  const canRetry = Boolean(
-    orchDetails && orchDetails.status !== 'running'
-    && orchTasks.some((t) => ['failed', 'skipped', 'pending', 'stopped'].includes(t.status)),
-  )
+
 
   return (
     <div className="swarm">
@@ -1686,16 +1644,6 @@ export default function SwarmView({
               </button>
             </>
           )}
-          {!running && !orchSessionId && !planPreview && canRetry && (
-            <button
-              className="btn"
-              disabled={retrying}
-              onClick={() => void retrySession()}
-              title="Re-queue failed tasks in this orchestrator session"
-            >
-              {retrying ? 'Retrying…' : 'Retry failed tasks'}
-            </button>
-          )}
           {error && <span className="form-error">⚠ {error}</span>}
         </div>
 
@@ -1740,7 +1688,7 @@ export default function SwarmView({
         )}
         {orchDetails?.status === 'failed' && /restart/i.test(orchDetails.error || '') && (
           <div className="swarm-note swarm-warn">
-            This session was interrupted by an app restart. Use Retry failed tasks to continue.
+            This session was interrupted by an app restart and resumes automatically.
           </div>
         )}
 
@@ -1982,63 +1930,6 @@ export default function SwarmView({
                     <option key={m} value={m}>{m}</option>
                   ))}
                 </select>
-              </label>
-              <label className="swarm-check-label" title="Keep retrying failed tasks until the project succeeds or you press Stop">
-                <input
-                  type="checkbox"
-                  checked={autonomous}
-                  onChange={(e) => {
-                    setAutonomous(e.target.checked)
-                    localStorage.setItem('syrudas.autonomous', e.target.checked ? '1' : '0')
-                  }}
-                />
-                Run until done (auto-retry, no prompts)
-              </label>
-              <label>
-                Max attempts / task
-                <input
-                  type="number"
-                  min={1}
-                  max={5}
-                  value={maxRuns}
-                  disabled={autonomous}
-                  onChange={(e) => {
-                    const v = Math.max(1, Math.min(5, Number(e.target.value) || 1))
-                    setMaxRuns(v)
-                    localStorage.setItem('syrudas.maxRuns', String(v))
-                  }}
-                />
-              </label>
-              <label>
-                Total run budget
-                <input
-                  type="number"
-                  min={1}
-                  max={20}
-                  value={maxTotalRuns}
-                  disabled={autonomous}
-                  onChange={(e) => {
-                    const v = Math.max(1, Math.min(20, Number(e.target.value) || 1))
-                    setMaxTotalRuns(v)
-                    localStorage.setItem('syrudas.maxTotalRuns', String(v))
-                  }}
-                />
-              </label>
-              <label>
-                Time budget (s)
-                <input
-                  type="number"
-                  min={60}
-                  max={86400}
-                  step={60}
-                  value={maxSeconds}
-                  disabled={autonomous}
-                  onChange={(e) => {
-                    const v = Math.max(60, Math.min(86400, Number(e.target.value) || 60))
-                    setMaxSeconds(v)
-                    localStorage.setItem('syrudas.maxSeconds', String(v))
-                  }}
-                />
               </label>
               <label className="swarm-check-label">
                 <input
