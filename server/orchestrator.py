@@ -313,7 +313,99 @@ async def plan_tasks(goal: str, base_workspace: str, profiles: list[dict],
                 await asyncio.sleep(2)
                 continue
             return None
+    planned = _parse_plan(content, base_workspace, profiles, default_profile)
+    if planned is not None:
+        try:
+            revised = await _critique_plan(
+                goal, base_workspace, profiles, default_profile, planned, model)
+            if revised is not None:
+                planned = revised
+        except Exception:
+            pass
+    return planned
+
+
+async def _critique_plan(goal: str, base_workspace: str, profiles: list[dict],
+                         default_profile: dict, planned: dict,
+                         model: str) -> Optional[dict]:
+    """Independent plan critic: revise the plan before any code is written."""
+    if not planned or not planned.get("tasks"):
+        return None
+    try:
+        from .model_loader import _loader_dir, _loader_port
+        port = _loader_port(_loader_dir())
+    except Exception:
+        return None
+    profile_lines = "\n".join(
+        f"- {p['id']}: {p['name']} — {p.get('description', '')}"
+        for p in profiles)
+    system = (
+        "You are the independent PLAN CRITIC of a coding orchestrator. Review "
+        "the proposed task plan against the user's goal before implementation "
+        "starts.\n"
+        "Check for: missing requirements or acceptance criteria, tasks too "
+        "vague to verify, missing edge cases/error handling, missing "
+        "verification, risky assumptions, wrong dependencies, or unnecessary "
+        "work.\n"
+        "Return ONLY JSON with this shape:\n"
+        '{"summary": "one line", "tasks": [{"id": "t1", "title": "short", '
+        '"workspace": "absolute existing directory", "profile_id": "forge", '
+        '"task": "complete self-contained brief", "depends_on": []}]}\n'
+        "Fix gaps, add missing tasks (max 6), remove duplicates, correct "
+        "dependencies. If the plan already fully covers the goal, return it "
+        "unchanged. Use the existing absolute workspace unless the goal names "
+        "another existing directory; only use valid profile ids. If "
+        "project_memory, prior_sessions or global_lessons are provided, respect "
+        "them and avoid repeating failed approaches.\n"
+        f"Available profiles:\n{profile_lines}"
+    )
+    user = json.dumps({
+        "goal": goal,
+        "workspace": base_workspace,
+        "plan": planned,
+        "profile_ids": [p["id"] for p in profiles],
+        "project_memory": _project_memory_text(base_workspace)[:3000],
+        "prior_sessions": await _prior_sessions(base_workspace),
+        "global_lessons": _global_lessons_text(),
+    }, ensure_ascii=False)
+    payload = {
+        "model": model,
+        "messages": [{"role": "system", "content": system},
+                     {"role": "user", "content": user}],
+        "temperature": 0.2,
+        "max_tokens": 1200,
+        "stream": False,
+    }
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=8.0)) as client:
+            resp = await client.post(
+                f"http://127.0.0.1:{port}/v1/chat/completions", json=payload)
+            resp.raise_for_status()
+            data = resp.json()
+        content = (data.get("choices") or [{}])[0].get("message", {}).get("content", "")
+    except Exception:
+        return None
     return _parse_plan(content, base_workspace, profiles, default_profile)
+
+
+def _record_retro(goal: str, status: str, error: str = "",
+                  attempts: int = 0) -> None:
+    """Append a concise session retrospective to the global lessons file."""
+    line = f"- [{time.strftime('%Y-%m-%d')}] {status}: {goal[:140]}"
+    if error:
+        line += f" — {error[:240]}"
+    line += f" (attempts: {attempts})"
+    path = _global_lessons_path()
+    try:
+        existing = (path.read_text(encoding="utf-8").splitlines()
+                    if path.exists() else [])
+        if line in existing:
+            return
+        lines = [l for l in existing if l.strip()] + [line]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(lines[-60:]) + "\n", encoding="utf-8")
+    except OSError:
+        pass
 
 
 async def resolve_workspace(workspace: Optional[str]) -> str:
@@ -546,6 +638,8 @@ async def _supervise(session_id: str, first_run_id: str) -> None:
             if status == "success":
                 await db.update_orchestrator_run(session_id, status="success",
                                                  error="")
+                _record_retro(session.get("goal", ""), "success",
+                              attempts=int(session.get("attempts") or 0))
                 return
             if status == "stopped" or session_id in _STOPPING:
                 await db.update_orchestrator_run(
@@ -734,6 +828,8 @@ async def _plan_loop(session_id: str) -> None:
                     attempts=int(session.get("attempts") or 0),
                     current_run_id=session.get("current_run_id"),
                     status="success", error="")
+                _record_retro(session.get("goal", ""), "success",
+                              attempts=int(session.get("attempts") or 0))
                 return
             if not any(s in ("pending", "running") for s in states):
                 reason = next(
@@ -746,6 +842,9 @@ async def _plan_loop(session_id: str) -> None:
                     attempts=int(session.get("attempts") or 0),
                     current_run_id=session.get("current_run_id"),
                     status="failed", error=reason or "task failed")
+                _record_retro(session.get("goal", ""), "failed",
+                              reason or "task failed",
+                              attempts=int(session.get("attempts") or 0))
                 return
             if changed:
                 await db.update_orchestrator_run(

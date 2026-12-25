@@ -35,7 +35,7 @@ DEFAULT_SWARM_PATH = "D:/Local Projects/codex-agent"
 # to the swarm config's own mapping (or its default model).
 SWARM_AGENTS = ("planner", "coder", "reviewer", "tester", "polisher",
                 "compiler", "explorer", "debugger", "archivist",
-                "asset", "docs", "release")
+                "asset", "docs", "release", "auditor")
 
 QWEN_MAIN = "qwen/qwen3.8-27b"
 DEVSTRAL = "mistralai/devstral-small-2-2512"
@@ -86,6 +86,7 @@ SWARM_PROFILES = [
             "asset": QWEN_MAIN,
             "docs": GPT_REASONING,
             "release": GPT_REASONING,
+            "auditor": GPT_REASONING,
         },
         "coder_models": [QWEN_MAIN],
     },

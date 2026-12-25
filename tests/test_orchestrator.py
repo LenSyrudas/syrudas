@@ -100,6 +100,14 @@ def test_launch_requires_project_and_starts_decomposed_plan(tmp_path, monkeypatc
     assert captured["plan_override"] is None
 
 
+def test_record_retro_writes_global_lessons(tmp_path, monkeypatch):
+    monkeypatch.setattr(orchestrator, "DATA_DIR", tmp_path)
+    orchestrator._record_retro("build app", "failed", "boom", 3)
+    text = orchestrator._global_lessons_text()
+    assert "failed: build app" in text and "boom" in text
+    assert "attempts: 3" in text
+
+
 def test_choose_profile_keywords_and_validation():
     assert orchestrator.choose_profile("fix the NPC contract")["id"] == "forge"
     assert orchestrator.choose_profile("heavy full repo rewrite")["id"] == "heavy-coding"
