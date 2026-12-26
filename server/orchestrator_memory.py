@@ -17,6 +17,7 @@ from fastapi import HTTPException
 from . import db
 from .config import DEFAULT_WORKSPACE
 from .routes.swarm import _python_cmd, _swarm_path
+from .orchestrator_skills import apply_skills
 from .orchestrator_utils import _data_dir, _extract_json
 
 log = logging.getLogger(__name__)
@@ -169,6 +170,7 @@ async def _generate_regression_test(workspace: str, description: str,
         "user-visible bug described; import ONLY real APIs shown in the source "
         "excerpts; keep it fast, headless and hermetic; no prose outside JSON."
     )
+    system = apply_skills(system, "bug")
     user = json.dumps({
         "bug_report": description,
         "workspace_files": files,

@@ -1,7 +1,9 @@
 """Goal decomposition, profile selection, plan parsing and the plan critic."""
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 import os
 import re
 from typing import Optional
@@ -11,9 +13,11 @@ from fastapi import HTTPException
 
 from .orchestrator_memory import (_global_lessons_text, _prior_sessions,
                                   _project_memory_text)
+from .orchestrator_skills import apply_skills
 from .orchestrator_utils import _extract_json
 from .routes.swarm import SWARM_PROFILES
 
+log = logging.getLogger(__name__)
 MAX_PLAN_TASKS = 6
 _PLANNER_MODEL = "codestral"
 
@@ -136,6 +140,7 @@ async def plan_tasks(goal: str, base_workspace: str, profiles: list[dict],
         "before.\n"
         f"Available profiles:\n{profile_lines}"
     )
+    system = apply_skills(system, "planner")
     user = json.dumps({
         "goal": goal,
         "workspace": base_workspace,
@@ -214,6 +219,7 @@ async def _critique_plan(goal: str, base_workspace: str, profiles: list[dict],
         "them and avoid repeating failed approaches.\n"
         f"Available profiles:\n{profile_lines}"
     )
+    system = apply_skills(system, "critic")
     user = json.dumps({
         "goal": goal,
         "workspace": base_workspace,

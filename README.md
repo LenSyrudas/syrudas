@@ -89,7 +89,10 @@ telemetry, no cloud component. The server binds to loopback and refuses anything
   an independent auditor verifies acceptance criteria plus test quality
   (weak-assertion, mutation and flaky-test checks) before a run can be called done.
   Retro lessons also drive a benchmark-gated skill-evolution loop that can adopt
-  improved skill cards and roll back regressions. Each task attempt is
+  improved skill cards and roll back regressions. The top-level orchestrator's
+  own prompts (goal planner, plan critic, bug regression-test writer) receive
+  role-matched skill cards from the engine's `skills/` registry too; disable with
+  `SYRUDAS_ORCHESTRATOR_SKILLS=0`. Each task attempt is
   snapshotted and diffed; ordinary failures roll back to the last good state,
   audit findings become follow-up tasks, repeated no-progress failures escalate
   models and eventually mark the session **blocked**, and a toolchain preflight
