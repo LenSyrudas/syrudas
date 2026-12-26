@@ -36,8 +36,7 @@ ORCHESTRATOR_SKILLS = {
         "codebase-design", "domain-modeling", "tdd", "code-review",
     ],
     "bug": [
-        "orchestrating-agents", "tdd", "codebase-design",
-        "domain-modeling", "diagnosing-bugs",
+        "tdd", "codebase-design", "domain-modeling", "diagnosing-bugs",
     ],
 }
 

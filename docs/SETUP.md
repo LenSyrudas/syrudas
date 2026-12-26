@@ -187,6 +187,13 @@ jobs, and everything it writes lands in a folder you choose.
 - **Report bug**: on a finished project, describe a bug you found. The
   orchestrator adds it to `PROJECT.md`, writes a regression test when the model
   can, records a lesson, and reopens a fix session automatically.
+- **Orchestrator playbook skills**: the top-level orchestrator's planner, plan
+  critic and bug regression-test writer get orchestrator-only skill cards from
+  the engine's `skills/` dir (grilling with docs, to-spec, wayfinder, research,
+  implement-spec, improve-codebase-architecture, codebase-design,
+  domain-modeling, TDD). Task briefs name the swarm agents that must act.
+  Disable with `SYRUDAS_ORCHESTRATOR_SKILLS=0`; tune the budget with
+  `SYRUDAS_ORCHESTRATOR_SKILLS_MAX_CHARS` (default 9000).
 - **Retention**: old terminal sessions/runs and workspace snapshots/diffs are
   pruned after 30 days (override with `SYRUDAS_HISTORY_RETENTION_DAYS`). Skill
   evolution is throttled to every 5 sessions or a 2-failure streak
