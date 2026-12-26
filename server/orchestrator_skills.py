@@ -14,7 +14,7 @@ from typing import Optional
 
 from .routes.swarm import _swarm_path
 
-DEFAULT_MAX_CHARS = 2600
+DEFAULT_MAX_CHARS = 9000
 _HEADER = (
     "# Active Skill Cards\n"
     "Apply these engineering disciplines where relevant. They supplement "
@@ -22,13 +22,23 @@ _HEADER = (
 )
 _SAFE_NAME = re.compile(r"[A-Za-z0-9_-]+")
 
-# Mirrors the orchestrator entries in the engine's core/skills.py registry
-# ("orchestrator", "orchestratorcritic", "orchestratorbug").
+# Mirrors ORCHESTRATOR_SKILLS in the engine's core/skills.py. These cards are
+# orchestrator-only: swarm agents never receive the workflow playbook.
 ORCHESTRATOR_SKILLS = {
-    "planner": ["orchestrating-agents", "to-tickets", "codebase-design",
-                "domain-modeling"],
-    "critic": ["code-review", "orchestrating-agents", "to-tickets"],
-    "bug": ["diagnosing-bugs", "tdd", "codebase-design"],
+    "planner": [
+        "orchestrating-agents",
+        "grill-with-docs", "to-spec", "wayfinder", "research",
+        "implement-spec", "improve-codebase-architecture",
+        "codebase-design", "domain-modeling", "tdd", "to-tickets",
+    ],
+    "critic": [
+        "orchestrating-agents", "to-spec", "wayfinder", "implement-spec",
+        "codebase-design", "domain-modeling", "tdd", "code-review",
+    ],
+    "bug": [
+        "orchestrating-agents", "tdd", "codebase-design",
+        "domain-modeling", "diagnosing-bugs",
+    ],
 }
 
 

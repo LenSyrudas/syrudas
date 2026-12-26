@@ -138,6 +138,14 @@ async def plan_tasks(goal: str, base_workspace: str, profiles: list[dict],
         "build on them: do not redo work already completed, respect recorded "
         "decisions and gotchas, and avoid repeating approaches that failed "
         "before.\n"
+        "You command the codex-agent swarm's specialist agents (planner, "
+        "coder, reviewer, tester, debugger, explorer, polisher, docs, "
+        "archivist, release, auditor, compiler, asset). Each task is executed "
+        "by those agents. In every task brief, name the agents that must act "
+        "and what each must do (e.g. 'explorer: map X; coder: implement Y "
+        "with TDD; tester: cover Z; reviewer: check W'); use depends_on to "
+        "sequence phases such as research -> spec -> implement -> review -> "
+        "audit when needed.\n"
         f"Available profiles:\n{profile_lines}"
     )
     system = apply_skills(system, "planner")
@@ -217,6 +225,9 @@ async def _critique_plan(goal: str, base_workspace: str, profiles: list[dict],
         "another existing directory; only use valid profile ids. If "
         "project_memory, prior_sessions or global_lessons are provided, respect "
         "them and avoid repeating failed approaches.\n"
+        "Check that every task brief names the swarm agents that must act "
+        "(explorer, coder, tester, reviewer, auditor, ...) and what each must "
+        "do, and that dependencies sequence the work sensibly.\n"
         f"Available profiles:\n{profile_lines}"
     )
     system = apply_skills(system, "critic")

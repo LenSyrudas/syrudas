@@ -91,8 +91,12 @@ telemetry, no cloud component. The server binds to loopback and refuses anything
   Retro lessons also drive a benchmark-gated skill-evolution loop that can adopt
   improved skill cards and roll back regressions. The top-level orchestrator's
   own prompts (goal planner, plan critic, bug regression-test writer) receive
-  role-matched skill cards from the engine's `skills/` registry too; disable with
-  `SYRUDAS_ORCHESTRATOR_SKILLS=0`. Each task attempt is
+  orchestrator-only skill cards from the engine's `skills/` registry: grilling
+  with docs, to-spec, wayfinder, research, implement-spec,
+  improve-codebase-architecture, codebase-design, domain-modeling and TDD (plus
+  an agent-commanding playbook). The planner names the swarm agents each task
+  brief must direct; disable with `SYRUDAS_ORCHESTRATOR_SKILLS=0` or tune
+  `SYRUDAS_ORCHESTRATOR_SKILLS_MAX_CHARS`. Each task attempt is
   snapshotted and diffed; ordinary failures roll back to the last good state,
   audit findings become follow-up tasks, repeated no-progress failures escalate
   models and eventually mark the session **blocked**, and a toolchain preflight
