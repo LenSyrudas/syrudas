@@ -265,8 +265,18 @@ def _swarm_env() -> dict:
     return env
 
 
+# Optional stage flags the orchestrator may toggle per task. Self-review and
+# memory gates (review_code, run_tests, audit_enabled, heldout_tests,
+# debug_triage, archive_enabled) are deliberately not overridable here.
+_ALLOWED_RUN_FLAGS = frozenset({
+    "explore_enabled", "polish_enabled", "build_enabled",
+    "assets_enabled", "docs_enabled", "release_enabled",
+})
+
+
 def _write_run_config(path: str, agent_models: Dict[str, str],
-                      coder_models: Optional[List[str]] = None) -> str:
+                      coder_models: Optional[List[str]] = None,
+                      overrides: Optional[Dict[str, bool]] = None) -> str:
     """Layer the per-agent model picks over the swarm's config.json and
     write a temp config for this run. The caller deletes it when the
     subprocess exits."""
@@ -282,6 +292,9 @@ def _write_run_config(path: str, agent_models: Dict[str, str],
     # preserves the engine default.
     if coder_models:
         cfg["coder_models"] = [m for m in coder_models if m]
+    for key, value in (overrides or {}).items():
+        if key in _ALLOWED_RUN_FLAGS and isinstance(value, bool):
+            cfg[key] = value
     fd, tmp = tempfile.mkstemp(prefix="syrudas-swarm-", suffix=".json")
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(cfg, f)
@@ -729,7 +742,8 @@ async def _consume_run(run_id: str, proc: asyncio.subprocess.Process,
 
 async def start_swarm_run(message: str, workspace: Optional[str] = None,
                           agent_models: Optional[Dict[str, str]] = None,
-                          coder_models: Optional[List[str]] = None):
+                          coder_models: Optional[List[str]] = None,
+                          stage_overrides: Optional[Dict[str, bool]] = None):
     """Spawn one codex-agent run and return (row, active_run).
 
     Shared by the streaming /chat endpoint and the top-level orchestrator.
@@ -763,9 +777,9 @@ async def start_swarm_run(message: str, workspace: Optional[str] = None,
         # Per-agent model picks travel via a temp --config file layered over the
         # swarm's own config.json; deleted once the subprocess exits.
         run_config: Optional[str] = None
-        if agent_models or coder_models:
+        if agent_models or coder_models or stage_overrides:
             run_config = _write_run_config(path, agent_models or {},
-                                           coder_models)
+                                           coder_models, stage_overrides)
             cmd += ["--config", run_config]
 
         try:

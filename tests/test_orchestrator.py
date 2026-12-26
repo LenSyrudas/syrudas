@@ -188,6 +188,7 @@ def test_adapt_plan_after_audit_adds_followups():
     plan = {"profile_id": "forge", "workspace": "W", "tasks": [
         {"id": "t1", "title": "A", "workspace": "W", "profile_id": "forge",
          "task": "a", "original_task": "a", "depends_on": [],
+         "agents": ["coder", "docs"],
          "status": "running", "run_id": "r1", "attempts": 1, "error": "",
          "agent_models": {}, "coder_models": []},
         {"id": "t2", "title": "B", "workspace": "W", "profile_id": "forge",
@@ -203,8 +204,25 @@ def test_adapt_plan_after_audit_adds_followups():
     follow = [t for t in plan["tasks"] if t["id"] in ids]
     assert all(t["status"] == "pending" and t["depends_on"] == ["t1"]
                for t in follow)
+    assert all(t["agents"] == ["coder", "docs"] for t in follow)
     assert all(fid in plan["tasks"][1]["depends_on"] for fid in ids)
     assert any("implement foo" in t["task"] for t in follow)
+
+
+def test_skill_evolution_env_mirrors_source_skills(tmp_path, monkeypatch):
+    from server import orchestrator_memory as memory
+
+    monkeypatch.setattr(orchestrator, "DATA_DIR", tmp_path / "data")
+    engine = tmp_path / "engine"
+    (engine / "skills").mkdir(parents=True)
+    source = tmp_path / "source"
+    (source / "skills").mkdir(parents=True)
+    monkeypatch.setenv("SYRUDAS_ENGINE_SOURCE", str(source))
+    env = memory._skill_evolution_env(str(engine))
+    assert env["SYRUDAS_SKILLS_MIRROR_DIR"] == str(source / "skills")
+    monkeypatch.setenv("SYRUDAS_ENGINE_SOURCE", str(engine))
+    env2 = memory._skill_evolution_env(str(engine))
+    assert "SYRUDAS_SKILLS_MIRROR_DIR" not in env2
 
 
 def test_snapshot_diff_and_restore_workspace(tmp_path, monkeypatch):
@@ -423,6 +441,20 @@ def test_parse_plan_normalizes_and_orders_dependencies(tmp_path):
     assert tasks[1]["depends_on"] == ["t1"]
 
 
+def test_parse_plan_keeps_valid_agent_directives(tmp_path):
+    import json as _json
+
+    profiles = orchestrator._profiles()
+    forge = orchestrator.choose_profile("x", "forge")
+    content = _json.dumps({"tasks": [{
+        "id": "a", "title": "Research", "task": "map the API",
+        "workspace": str(tmp_path), "depends_on": [],
+        "agents": ["explorer", "bogus", "docs"],
+    }]})
+    plan = orchestrator._parse_plan(content, str(tmp_path), profiles, forge)
+    assert plan["tasks"][0]["agents"] == ["explorer", "docs"]
+
+
 def test_parse_plan_accepts_forward_deps_and_drops_cycles(tmp_path):
     import json as _json
 
@@ -508,6 +540,53 @@ def test_plan_loop_fans_out_distinct_workspaces(monkeypatch):
     assert {s[1] for s in started} == {"W1", "W2"}
     assert store["orch1"]["status"] == "success"
     assert len(store["orch1"]["run_ids"]) == 2
+
+
+def test_plan_loop_passes_agent_stage_overrides(monkeypatch):
+    store = {"orch1": {
+        "id": "orch1", "goal": "g", "workspace": "W1", "profile_id": "forge",
+        "status": "running", "error": "",
+        "plan": {"tasks": [{
+            "id": "t1", "title": "A", "workspace": "W1",
+            "profile_id": "forge", "task": "do A", "original_task": "do A",
+            "depends_on": [], "agents": ["coder", "docs"],
+            "status": "pending", "run_id": None, "attempts": 0,
+            "error": "", "agent_models": {}, "coder_models": []}]},
+        "current_run_id": None, "run_ids": [], "attempts": 0,
+    }}
+    captured = {}
+
+    async def get(sid):
+        return dict(store[sid])
+
+    async def update(sid, **fields):
+        store[sid].update(fields)
+
+    async def get_swarm_run(rid):
+        return {"id": rid, "status": "success", "error_summary": ""}
+
+    async def fake_start(message, workspace, agent_models, coder_models,
+                         **kwargs):
+        captured.update(kwargs)
+        return {"id": "r1", "workspace": workspace}, None
+
+    async def fake_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(orchestrator.db, "get_orchestrator_run", get)
+    monkeypatch.setattr(orchestrator.db, "update_orchestrator_run", update)
+    monkeypatch.setattr(orchestrator.db, "get_swarm_run", get_swarm_run)
+    monkeypatch.setattr(orchestrator, "start_swarm_run", fake_start)
+    monkeypatch.setattr(orchestrator, "_active_run_in_workspace", lambda ws: False)
+    monkeypatch.setattr(orchestrator.asyncio, "sleep", fake_sleep)
+
+    asyncio.run(orchestrator._plan_loop("orch1"))
+    assert captured["stage_overrides"] == {
+        "explore_enabled": False, "polish_enabled": False,
+        "build_enabled": False, "assets_enabled": False,
+        "docs_enabled": True, "release_enabled": False,
+    }
+    assert store["orch1"]["status"] == "success"
 
 
 def test_available_profile_skips_unserved_models(monkeypatch):

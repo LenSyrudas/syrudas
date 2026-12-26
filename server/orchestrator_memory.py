@@ -16,13 +16,35 @@ from fastapi import HTTPException
 
 from . import db
 from .config import DEFAULT_WORKSPACE
-from .routes.swarm import _python_cmd, _swarm_path
+from .routes.swarm import DEFAULT_SWARM_PATH, _python_cmd, _swarm_path
 from .orchestrator_skills import apply_skills
 from .orchestrator_utils import _data_dir, _extract_json
 
 log = logging.getLogger(__name__)
 _PLANNER_MODEL = "codestral"
 _EVOLUTION_TASKS: set[asyncio.Task] = set()
+
+def _skill_evolution_env(engine_path: str) -> dict:
+    """Environment for the evolution subprocess, including the source mirror.
+
+    The runtime engine evolves; when the engine source checkout exists and has
+    its own skills dir, adopted/rolled-back cards are mirrored back there so a
+    later source -> runtime deploy cannot overwrite an evolved card.
+    """
+    env = dict(os.environ)
+    env["SYRUDAS_LESSONS_PATH"] = str(Path(_data_dir()) / "lessons.md")
+    source_root = Path(os.environ.get("SYRUDAS_ENGINE_SOURCE",
+                                      DEFAULT_SWARM_PATH))
+    source_skills = source_root / "skills"
+    runtime_skills = Path(engine_path) / "skills"
+    try:
+        if (source_skills.is_dir()
+                and source_skills.resolve() != runtime_skills.resolve()):
+            env["SYRUDAS_SKILLS_MIRROR_DIR"] = str(source_skills)
+    except OSError:
+        pass
+    return env
+
 
 def _schedule_skill_evolution() -> None:
     """Background benchmark-gated skill evolution after a session retro."""
@@ -40,8 +62,7 @@ def _schedule_skill_evolution() -> None:
 
     async def run() -> None:
         try:
-            env = dict(os.environ)
-            env["SYRUDAS_LESSONS_PATH"] = str(Path(_data_dir()) / "lessons.md")
+            env = _skill_evolution_env(path)
             proc = await asyncio.create_subprocess_exec(
                 *_python_cmd(), "-m", "core.skill_evolution",
                 "--config", os.path.join(path, "config.json"),

@@ -11,6 +11,7 @@ from typing import Optional
 import httpx
 from fastapi import HTTPException
 
+from .orchestrator_agents import normalize_agents
 from .orchestrator_memory import (_global_lessons_text, _prior_sessions,
                                   _project_memory_text)
 from .orchestrator_skills import apply_skills
@@ -128,7 +129,8 @@ async def plan_tasks(goal: str, base_workspace: str, profiles: list[dict],
         "Return ONLY JSON with this shape:\n"
         '{"summary": "one line", "tasks": [{"id": "t1", "title": "short", '
         '"workspace": "absolute existing directory", "profile_id": "forge", '
-        '"task": "complete self-contained brief", "depends_on": []}]}\n'
+        '"task": "complete self-contained brief", "depends_on": [], '
+        '"agents": ["planner", "coder", "reviewer", "tester", "auditor"]}]}\n'
         "Rules: 1-4 tasks; each task is a standalone run, not a note; use the "
         "given workspace unless the goal explicitly names another existing "
         "directory; independent tasks in different workspaces may run in "
@@ -146,6 +148,14 @@ async def plan_tasks(goal: str, base_workspace: str, profiles: list[dict],
         "with TDD; tester: cover Z; reviewer: check W'); use depends_on to "
         "sequence phases such as research -> spec -> implement -> review -> "
         "audit when needed.\n"
+        "Optional: agents lists the agents this task needs from: planner, "
+        "coder, reviewer, tester, debugger, archivist, auditor, explorer, "
+        "polisher, compiler, asset, docs, release. Always-on agents (planner, "
+        "coder, reviewer, tester, debugger, archivist, auditor) cannot be "
+        "disabled; omit optional agents (explorer, polisher, compiler, asset, "
+        "docs, release) when the task does not need them (e.g. research, "
+        "spec or small refactor tasks). Omit agents entirely when unsure "
+        "(full pipeline).\n"
         f"Available profiles:\n{profile_lines}"
     )
     system = apply_skills(system, "planner")
@@ -218,7 +228,8 @@ async def _critique_plan(goal: str, base_workspace: str, profiles: list[dict],
         "Return ONLY JSON with this shape:\n"
         '{"summary": "one line", "tasks": [{"id": "t1", "title": "short", '
         '"workspace": "absolute existing directory", "profile_id": "forge", '
-        '"task": "complete self-contained brief", "depends_on": []}]}\n'
+        '"task": "complete self-contained brief", "depends_on": [], '
+        '"agents": ["planner", "coder", "reviewer", "tester", "auditor"]}]}\n'
         "Fix gaps, add missing tasks (max 6), remove duplicates, correct "
         "dependencies. If the plan already fully covers the goal, return it "
         "unchanged. Use the existing absolute workspace unless the goal names "
@@ -227,7 +238,11 @@ async def _critique_plan(goal: str, base_workspace: str, profiles: list[dict],
         "them and avoid repeating failed approaches.\n"
         "Check that every task brief names the swarm agents that must act "
         "(explorer, coder, tester, reviewer, auditor, ...) and what each must "
-        "do, and that dependencies sequence the work sensibly.\n"
+        "do, and that dependencies sequence the work sensibly. Check that "
+        "agents lists only valid agent names and omits optional agents "
+        "(explorer, polisher, compiler, asset, docs, release) only when the "
+        "task genuinely does not need them; always-on agents (planner, coder, "
+        "reviewer, tester, debugger, archivist, auditor) are never disabled.\n"
         f"Available profiles:\n{profile_lines}"
     )
     system = apply_skills(system, "critic")
@@ -308,6 +323,7 @@ def _parse_plan(content: str, base_workspace: str, profiles: list[dict],
             "error": "",
             "agent_models": profile.get("agent_models") or {},
             "coder_models": profile.get("coder_models") or [],
+            "agents": normalize_agents(raw.get("agents")),
         })
         raw_id = raw.get("id")
         if raw_id is not None:

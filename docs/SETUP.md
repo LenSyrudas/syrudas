@@ -191,13 +191,22 @@ jobs, and everything it writes lands in a folder you choose.
   critic and bug regression-test writer get orchestrator-only skill cards from
   the engine's `skills/` dir (grilling with docs, to-spec, wayfinder, research,
   implement-spec, improve-codebase-architecture, codebase-design,
-  domain-modeling, TDD). Task briefs name the swarm agents that must act.
+  domain-modeling, TDD). Task briefs name the swarm agents that must act and the
+  plan carries an `agents` directive: optional stages (explorer, polisher,
+  compiler, asset, docs, release) are skipped when omitted, while planner,
+  coder, reviewer, tester, debugger, archivist and auditor always stay on. The
+  plan preview shows agent chips and lets you toggle the optional agents per
+  task. Applied cards are logged as `[orchestrator-skills] role=... cards=...`.
   Disable with `SYRUDAS_ORCHESTRATOR_SKILLS=0`; tune the budget with
   `SYRUDAS_ORCHESTRATOR_SKILLS_MAX_CHARS` (default 9000).
 - **Retention**: old terminal sessions/runs and workspace snapshots/diffs are
   pruned after 30 days (override with `SYRUDAS_HISTORY_RETENTION_DAYS`). Skill
   evolution is throttled to every 5 sessions or a 2-failure streak
   (`SYRUDAS_SKILL_EVOLUTION_EVERY`; disable with `SYRUDAS_SKILL_EVOLUTION=0`).
+  The runtime engine is the evolving copy; adopted/rolled-back cards are
+  mirrored back to the engine source checkout (`SYRUDAS_ENGINE_SOURCE`, default
+  `D:/Local Projects/codex-agent`) so a later source -> runtime sync cannot
+  overwrite them.
 - **Model settings & workspace override** (collapsed under Advanced): choose a
   model profile, override individual role models, pick the **Orchestrator planner**
   (splits your goal into tasks before the swarm starts) or the **Swarm planner**

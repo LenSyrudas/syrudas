@@ -68,6 +68,20 @@ def test_skill_blocks_load_for_each_orchestrator_role(tmp_path, monkeypatch):
     assert skills_mod.skill_block("unknown") == ""
 
 
+def test_loaded_skills_and_apply_logs(tmp_path, monkeypatch, caplog):
+    _engine_dir(tmp_path, monkeypatch)
+    names = skills_mod.loaded_skills("planner")
+    assert "orchestrating-agents" in names and "to-spec" in names
+    assert skills_mod.loaded_skills("unknown") == []
+    with caplog.at_level("INFO"):
+        out = skills_mod.apply_skills("base", "planner")
+    assert out.startswith("base\n\n# Active Skill Cards")
+    assert "orchestrator-skills" in caplog.text
+    assert "role=planner" in caplog.text
+    monkeypatch.setenv("SYRUDAS_ORCHESTRATOR_SKILLS", "0")
+    assert skills_mod.loaded_skills("planner") == []
+
+
 def test_skill_block_disabled_missing_and_budget(tmp_path, monkeypatch):
     _engine_dir(tmp_path, monkeypatch)
     monkeypatch.setenv("SYRUDAS_ORCHESTRATOR_SKILLS", "0")

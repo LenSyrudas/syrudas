@@ -7,12 +7,15 @@ orchestrator's own rules still apply.
 """
 from __future__ import annotations
 
+import logging
 import os
 import re
 from pathlib import Path
 from typing import Optional
 
 from .routes.swarm import _swarm_path
+
+log = logging.getLogger(__name__)
 
 DEFAULT_MAX_CHARS = 9000
 _HEADER = (
@@ -109,10 +112,24 @@ def skill_block(role: str, max_chars: Optional[int] = None) -> str:
     return block
 
 
+def loaded_skills(role: str) -> list[str]:
+    """Card names that actually resolve for a role (for logs and debugging)."""
+    if os.environ.get("SYRUDAS_ORCHESTRATOR_SKILLS", "1") == "0":
+        return []
+    names = ORCHESTRATOR_SKILLS.get(role) or []
+    root = _skills_dir()
+    if root is None:
+        return []
+    return [name for name in names if _load_card(root, name)]
+
+
 def apply_skills(system: str, role: str,
                  max_chars: Optional[int] = None) -> str:
     """Append the role's skill cards to a system prompt."""
     block = skill_block(role, max_chars=max_chars)
     if not block:
         return system
+    cards = loaded_skills(role)
+    log.info("[orchestrator-skills] role=%s cards=%s chars=%d",
+             role, ",".join(cards) or "none", len(block))
     return f"{system}\n\n{block}"

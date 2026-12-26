@@ -287,6 +287,7 @@ def _adapt_plan_after_audit(plan: dict, task: dict,
             "status": "pending", "run_id": None, "attempts": 0, "error": "",
             "agent_models": dict(task.get("agent_models") or {}),
             "coder_models": list(task.get("coder_models") or []),
+            "agents": list(task.get("agents") or []),
         })
     if not new_tasks:
         return []

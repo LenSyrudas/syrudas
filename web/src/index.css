@@ -1911,6 +1911,45 @@ body {
   min-width: 140px;
 }
 
+.swarm-plan-agents {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  align-items: center;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.agent-chip {
+  font-size: 10px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.agent-chip.on {
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+.agent-chip.off {
+  opacity: 0.45;
+  text-decoration: line-through;
+}
+
+.agent-chip.mandatory {
+  cursor: default;
+  opacity: 0.85;
+}
+
+.swarm-task-agents {
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
 .swarm-plan-deps {
   display: flex;
   flex-wrap: wrap;

@@ -22,6 +22,7 @@ from fastapi import HTTPException
 
 from . import db
 from .config import DATA_DIR, DEFAULT_WORKSPACE
+from .orchestrator_agents import agent_stage_overrides
 from .orchestrator_memory import (
     _append_global_lesson, _generate_regression_test, _global_lessons_path,
     _global_lessons_text, _prior_sessions, _project_memory_text,
@@ -228,11 +229,15 @@ async def _supervise(session_id: str, first_run_id: str) -> None:
                                   int(session.get("attempts") or 0))
                     return
             message = prefix + _followup_message(session["goal"], status, summary)
+            launch_kwargs = {}
+            overrides = agent_stage_overrides(plan.get("agents"))
+            if overrides:
+                launch_kwargs["stage_overrides"] = overrides
             try:
                 row, _active = await start_swarm_run(
                     message, session["workspace"],
                     plan.get("agent_models") or None,
-                    plan.get("coder_models") or None)
+                    plan.get("coder_models") or None, **launch_kwargs)
             except HTTPException as exc:
                 log.warning("[orchestrator %s] follow-up start failed: %s",
                             session_id[:8], exc.detail)
@@ -276,7 +281,7 @@ def _single_task_plan(goal: str, workspace: str, profile: dict,
                 "task": goal, "original_task": goal, "depends_on": [],
                 "status": "pending", "run_id": None, "attempts": 0,
                 "error": "", "agent_models": use_agents,
-                "coder_models": use_coders,
+                "coder_models": use_coders, "agents": [],
             }]}
 
 async def _plan_loop(session_id: str) -> None:
@@ -335,11 +340,15 @@ async def _plan_loop(session_id: str) -> None:
                 if snap:
                     task["snapshot_dir"] = str(snap)
                     task["snapshot_attempt"] = attempt_no
+                launch_kwargs = {}
+                overrides = agent_stage_overrides(task.get("agents"))
+                if overrides:
+                    launch_kwargs["stage_overrides"] = overrides
                 try:
                     row, _active = await start_swarm_run(
                         task.get("task") or task.get("original_task") or "",
                         workspace, task.get("agent_models") or None,
-                        task.get("coder_models") or None)
+                        task.get("coder_models") or None, **launch_kwargs)
                 except HTTPException as exc:
                     if getattr(exc, "status_code", None) == 409:
                         if snap:
@@ -675,6 +684,7 @@ async def start(goal: str, workspace: Optional[str] = None,
         "strategy": "retry-failed-run-with-summary",
         "agent_models": use_agents,
         "coder_models": use_coders,
+        "agents": [],
     }
     session = await db.create_orchestrator_run(goal, workspace, profile["id"], plan)
     snap = _snapshot_workspace(workspace, session["id"], "single", 1)

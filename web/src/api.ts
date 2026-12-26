@@ -640,6 +640,8 @@ export interface OrchestratorTask {
   task?: string
   original_task?: string
   depends_on?: string[]
+  /** swarm agents the orchestrator commanded for this task; empty = full pipeline */
+  agents?: string[]
   status: 'pending' | 'running' | 'success' | 'failed' | 'skipped' | 'stopped'
   run_id?: string | null
   attempts: number

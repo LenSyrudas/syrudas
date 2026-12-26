@@ -89,14 +89,21 @@ telemetry, no cloud component. The server binds to loopback and refuses anything
   an independent auditor verifies acceptance criteria plus test quality
   (weak-assertion, mutation and flaky-test checks) before a run can be called done.
   Retro lessons also drive a benchmark-gated skill-evolution loop that can adopt
-  improved skill cards and roll back regressions. The top-level orchestrator's
-  own prompts (goal planner, plan critic, bug regression-test writer) receive
-  orchestrator-only skill cards from the engine's `skills/` registry: grilling
-  with docs, to-spec, wayfinder, research, implement-spec,
-  improve-codebase-architecture, codebase-design, domain-modeling and TDD (plus
-  an agent-commanding playbook). The planner names the swarm agents each task
-  brief must direct; disable with `SYRUDAS_ORCHESTRATOR_SKILLS=0` or tune
-  `SYRUDAS_ORCHESTRATOR_SKILLS_MAX_CHARS`. Each task attempt is
+  improved skill cards and roll back regressions; adopted/rolled-back cards are
+  mirrored back to the engine source checkout (`SYRUDAS_ENGINE_SOURCE`, default
+  `D:/Local Projects/codex-agent`) so a later source -> runtime sync cannot
+  overwrite them. The top-level orchestrator's own prompts (goal planner, plan
+  critic, bug regression-test writer) receive orchestrator-only skill cards from
+  the engine's `skills/` registry: grilling with docs, to-spec, wayfinder,
+  research, implement-spec, improve-codebase-architecture, codebase-design,
+  domain-modeling and TDD (plus an agent-commanding playbook). Applied cards are
+  logged (`[orchestrator-skills] role=... cards=...`); disable with
+  `SYRUDAS_ORCHESTRATOR_SKILLS=0` or tune `SYRUDAS_ORCHESTRATOR_SKILLS_MAX_CHARS`.
+  Each task can carry an `agents` directive: the orchestrator names the agents
+  that must act, optional stages (explorer, polisher, compiler, asset, docs,
+  release) are skipped when omitted, and implementation, review, tests,
+  debugging, audit and memory agents always stay on. The plan preview shows the
+  agents and lets you toggle the optional ones per task. Each task attempt is
   snapshotted and diffed; ordinary failures roll back to the last good state,
   audit findings become follow-up tasks, repeated no-progress failures escalate
   models and eventually mark the session **blocked**, and a toolchain preflight

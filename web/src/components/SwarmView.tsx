@@ -23,6 +23,17 @@ const GOAL_TEMPLATES = [
   { label: 'README', text: 'Write a clear README with quick start, usage and development notes.' },
 ]
 
+// Mirrors server/orchestrator_agents.py: implementation, self-review and memory
+// agents are always on; optional stages can be skipped per task.
+const ORCH_AGENTS = ['planner', 'coder', 'reviewer', 'tester', 'polisher', 'compiler', 'explorer', 'debugger', 'archivist', 'asset', 'docs', 'release', 'auditor']
+const ORCH_OPTIONAL_AGENTS = new Set(['explorer', 'polisher', 'compiler', 'asset', 'docs', 'release'])
+
+function agentIsOn(agents: string[] | undefined, agent: string): boolean {
+  if (!agents || agents.length === 0) return true
+  if (!ORCH_OPTIONAL_AGENTS.has(agent)) return true
+  return agents.includes(agent)
+}
+
 // One line of the swarm CLI's NDJSON stream. The swarm emits its own event
 // names; we only special-case the ones the UI renders distinctly and dim the
 // rest, so new event types keep flowing through without a frontend change.
@@ -1231,6 +1242,7 @@ export default function SwarmView({
           task: '',
           original_task: '',
           depends_on: [],
+          agents: [],
           status: 'pending',
           run_id: null,
           attempts: 0,
@@ -1273,6 +1285,21 @@ export default function SwarmView({
             ? deps.filter((d) => d !== depId)
             : [...deps, depId],
         }
+      }),
+    } : prev)
+  }
+
+  function togglePreviewAgent(id: string, agent: string) {
+    if (!ORCH_OPTIONAL_AGENTS.has(agent)) return
+    setPlanPreview((prev) => prev ? {
+      ...prev,
+      tasks: prev.tasks.map((t) => {
+        if (t.id !== id) return t
+        const current = t.agents && t.agents.length ? t.agents : [...ORCH_AGENTS]
+        const next = current.includes(agent)
+          ? current.filter((a) => a !== agent)
+          : [...current, agent]
+        return { ...t, agents: next }
       }),
     } : prev)
   }
@@ -1764,6 +1791,29 @@ export default function SwarmView({
                     />
                   </label>
                 </div>
+                <div className="swarm-plan-agents">
+                  <span>Agents:</span>
+                  {ORCH_AGENTS.map((agent) => {
+                    const mandatory = !ORCH_OPTIONAL_AGENTS.has(agent)
+                    const on = agentIsOn(t.agents, agent)
+                    return (
+                      <button
+                        key={agent}
+                        type="button"
+                        className={`chip agent-chip${on ? ' on' : ' off'}${mandatory ? ' mandatory' : ''}`}
+                        disabled={mandatory}
+                        title={mandatory
+                          ? 'Always on (implementation / self-review / memory)'
+                          : on
+                            ? 'Click to skip this optional agent for this task'
+                            : 'Click to include this optional agent'}
+                        onClick={() => togglePreviewAgent(t.id, agent)}
+                      >
+                        {agent}
+                      </button>
+                    )
+                  })}
+                </div>
                 <textarea
                   value={t.task ?? t.original_task ?? ''}
                   rows={2}
@@ -1810,6 +1860,9 @@ export default function SwarmView({
                   {t.status === 'success' ? '✓' : t.status === 'failed' ? '✗' : t.status === 'running' ? '●' : '○'}{' '}
                   {t.title}
                   {t.attempts > 1 ? ` (try ${t.attempts})` : ''}
+                  {t.agents && t.agents.length > 0 && (
+                    <span className="swarm-task-agents"> · agents: {t.agents.join(', ')}</span>
+                  )}
                   {t.status === 'failed' && t.error ? ` — ${t.error}` : ''}
                   {t.run_id ? ' ↗' : ''}
                 </span>
