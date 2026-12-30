@@ -505,15 +505,28 @@ def test_parse_plan_links_spec_file_and_acceptance(tmp_path):
          "task": "Implement the app based on the specification",
          "workspace": str(tmp_path), "depends_on": ["a"]},
     ]})
+    content = _json.dumps({"tasks": [
+        {"id": "a", "title": "Define the specification",
+         "task": "Create a spec for the todo app",
+         "workspace": str(tmp_path), "depends_on": []},
+        {"id": "b", "title": "Implement",
+         "task": "Implement the app based on the specification",
+         "workspace": str(tmp_path), "depends_on": ["a"]},
+        {"id": "c", "title": "Verify",
+         "task": "Verify the app against the acceptance criteria",
+         "workspace": str(tmp_path), "depends_on": ["b"]},
+    ]})
     plan = orchestrator._parse_plan(content, str(tmp_path), profiles, forge,
                                     goal="Build a todo app")
-    spec_task, impl_task = plan["tasks"]
+    spec_task, impl_task, verify_task = plan["tasks"]
     assert "docs/spec.md" in spec_task["task"]
     assert "Write the specification" in spec_task["task"]
     assert "docs/spec.md" in impl_task["task"]
     assert "Read docs/spec.md" in impl_task["task"]
+    assert "Write the specification" not in impl_task["task"]
     assert "Acceptance criteria:" in spec_task["task"]
     assert "Acceptance criteria:" in impl_task["task"]
+    assert "Acceptance criteria:" in verify_task["task"]
     assert "Original goal: Build a todo app" in spec_task["task"]
 
 

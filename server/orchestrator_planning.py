@@ -420,14 +420,25 @@ def _parse_plan(content: str, base_workspace: str, profiles: list[dict],
             dependents.setdefault(dep, []).append(task["id"])
     for task in tasks:
         brief = task["task"]
-        low = f"{task.get('title', '')} {brief}".lower()
+        title = str(task.get("title", ""))
+        low = f"{title} {brief}".lower()
         mentions_spec = bool(re.search(r"\b(spec|specification)\b", low))
-        if mentions_spec and dependents.get(task["id"]) and "docs/spec.md" not in brief:
+        # A producer *creates* a spec (title says spec/design, or the brief
+        # says create/write/draft/define/design ... spec). An implementer that
+        # merely says "based on the spec" is a consumer, not a producer.
+        is_spec_producer = bool(
+            re.search(r"\b(spec|specification|design)\b", title.lower())
+            or re.search(
+                r"\b(create|write|draft|define|design)\b[^.\n]{0,60}"
+                r"\b(spec|specification)\b", low))
+        if (is_spec_producer and dependents.get(task["id"])
+                and "docs/spec.md" not in brief):
             brief += ("\n\nWrite the specification to docs/spec.md in the "
                       "workspace (Problem, User Stories, Acceptance criteria, "
                       "Interfaces, Testing decisions, Out of Scope) so later "
                       "tasks can read it.")
-        if mentions_spec and task["depends_on"] and "docs/spec.md" not in brief:
+        if (mentions_spec and not is_spec_producer and task["depends_on"]
+                and "docs/spec.md" not in brief):
             brief += ("\n\nRead docs/spec.md in the workspace before "
                       "implementing; do not guess requirements.")
         if "acceptance criteria:" not in brief.lower():
