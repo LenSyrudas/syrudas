@@ -253,14 +253,53 @@ def preflight_project(workspace: str, goal: str = "") -> dict:
             "missing": missing, "report": report}
 
 def _audit_findings_from_error(summary: str) -> list[str]:
+    """Extract concrete findings from an audit/held-out failure summary.
+
+    Never return the auditor's prose summary ("The run is done as all
+    acceptance criteria...") as a finding: the summary is often truncated
+    before the bracketed findings and using it produced nonsense follow-up
+    tasks like "Fix audit finding: The run is done...".
+    """
     text = str(summary or "")
     if "Audit failed" not in text and "Held-out acceptance tests failed" not in text:
         return []
-    parts = re.findall(r"\[(?:low|medium|high|critical)\]\s*([^;\n]+)", text)
-    if not parts:
-        tail = text.split("Audit failed:", 1)[-1].strip()
-        return [tail[:400]] if tail else []
-    return [p.strip()[:400] for p in parts if p.strip()][:2]
+    heldout_detail = ""
+    if "Held-out acceptance tests failed" in text:
+        m = re.search(r"(?:FAIL|ERROR):\s*(test_[A-Za-z0-9_]+)", text)
+        if m:
+            heldout_detail = f" ({m.group(1)})"
+        else:
+            m2 = re.search(
+                r"(?:AttributeError|AssertionError|TypeError|NameError|"
+                r"ModuleNotFoundError|ImportError|SystemExit):[^\n]{0,160}",
+                text)
+            if m2:
+                heldout_detail = f" ({m2.group(0).strip()[:160]})"
+    rank = {"critical": 0, "high": 1, "medium": 2, "low": 3}
+    ranked: list[tuple[int, str]] = []
+    for sev, part in re.findall(
+            r"\[(low|medium|high|critical)\]\s*([^;\n]+)", text):
+        item = part.strip()
+        if not item:
+            continue
+        if "held-out acceptance tests failed" in item.lower():
+            item = "Held-out acceptance tests failed" + heldout_detail
+        if any(item.lower() == existing.lower() for _, existing in ranked):
+            continue
+        ranked.append((rank.get(sev, 4), item[:400]))
+    ranked.sort(key=lambda pair: pair[0])
+    findings = [item for _, item in ranked]
+    if ("Held-out acceptance tests failed" in text
+            and not any("held-out acceptance tests failed" in f.lower()
+                        for f in findings)):
+        findings.insert(0, "Held-out acceptance tests failed" + heldout_detail)
+    if not findings:
+        if "Held-out acceptance tests failed" in text:
+            findings = ["Held-out acceptance tests failed" + heldout_detail]
+        else:
+            findings = ["Audit rejected the run; resolve the auditor "
+                        "findings and re-verify the acceptance criteria"]
+    return findings[:2]
 
 def _adapt_plan_after_audit(plan: dict, task: dict,
                             summary: str) -> list[str]:
@@ -269,7 +308,9 @@ def _adapt_plan_after_audit(plan: dict, task: dict,
     if not findings:
         return []
     tasks = plan.get("tasks") or []
-    if len(tasks) >= 12 or int(task.get("followups_created") or 0) >= 2:
+    depth = int(task.get("followup_depth") or 0)
+    if (len(tasks) >= 12 or int(task.get("followups_created") or 0) >= 2
+            or depth >= 2):
         return []
     existing_ids = {str(t.get("id")) for t in tasks}
     new_tasks: list[dict] = []
@@ -295,6 +336,7 @@ def _adapt_plan_after_audit(plan: dict, task: dict,
             "agent_models": dict(task.get("agent_models") or {}),
             "coder_models": list(task.get("coder_models") or []),
             "agents": list(task.get("agents") or []),
+            "followup_depth": depth + 1,
         })
     if not new_tasks:
         return []

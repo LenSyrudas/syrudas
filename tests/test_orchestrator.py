@@ -225,6 +225,41 @@ def test_skill_evolution_env_mirrors_source_skills(tmp_path, monkeypatch):
     assert "SYRUDAS_SKILLS_MIRROR_DIR" not in env2
 
 
+def test_audit_findings_never_use_audit_summary_prose():
+    truncated = ("Audit failed: The run is done as all acceptance criteria "
+                 "have been verified with passing evidence.")
+    findings = orchestrator._audit_findings_from_error(truncated)
+    assert findings == ["Audit rejected the run; resolve the auditor "
+                        "findings and re-verify the acceptance criteria"]
+    heldout = ("Audit failed: The run is done as all acceptance criteria... "
+               "[critical] Held-out acceptance tests failed; [critical] "
+               "Held-out acceptance tests failed:\nERROR: test_done "
+               "(test_acceptance.TestAcceptance.test_done)\n"
+               "AssertionError: '' != 'done'\n")
+    findings2 = orchestrator._audit_findings_from_error(heldout)
+    assert len(findings2) == 1
+    assert findings2[0].startswith("Held-out acceptance tests failed")
+    assert "test_done" in findings2[0]
+    assert "The run is done" not in findings2[0]
+    mixed = ("Audit failed: [low] rename list method; "
+             "[critical] Held-out acceptance tests failed; "
+             "[critical] Held-out acceptance tests failed")
+    findings3 = orchestrator._audit_findings_from_error(mixed)
+    assert findings3[0].startswith("Held-out acceptance tests failed")
+
+
+def test_adapt_plan_after_audit_stops_after_two_followup_levels():
+    plan = {"profile_id": "forge", "workspace": "W", "tasks": [{
+        "id": "t1f1f1", "title": "A", "workspace": "W",
+        "profile_id": "forge", "task": "a", "original_task": "a",
+        "depends_on": [], "status": "running", "run_id": "r1",
+        "attempts": 1, "error": "", "agent_models": {},
+        "coder_models": [], "followup_depth": 2}]}
+    summary = "Audit failed: [critical] Held-out acceptance tests failed"
+    assert orchestrator._adapt_plan_after_audit(
+        plan, plan["tasks"][0], summary) == []
+
+
 def test_snapshot_diff_and_restore_workspace(tmp_path, monkeypatch):
     monkeypatch.setattr(orchestrator, "DATA_DIR", tmp_path / "data")
     ws = tmp_path / "proj"
