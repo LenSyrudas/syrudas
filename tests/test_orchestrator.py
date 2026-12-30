@@ -297,6 +297,19 @@ def test_record_retro_writes_global_lessons(tmp_path, monkeypatch):
     assert "attempts: 3" in text
 
 
+def test_resolve_planner_model_follows_profile_with_env_override(monkeypatch):
+    monkeypatch.delenv("SYRUDAS_ORCHESTRATOR_MODEL", raising=False)
+    by_id = {p["id"]: p for p in orchestrator._profiles()}
+    assert orchestrator.resolve_planner_model(by_id["everyday"]) == "qwen/qwen3.8-27b"
+    assert orchestrator.resolve_planner_model(by_id["reasoning"]) == "gpt-oss-20b"
+    assert orchestrator.resolve_planner_model(by_id["heavy-coding"]) == "qwen3-coder-next"
+    assert orchestrator.resolve_planner_model(by_id["forge"]) == "codestral"
+    assert orchestrator.resolve_planner_model(by_id["everyday"], "custom") == "custom"
+    monkeypatch.setenv("SYRUDAS_ORCHESTRATOR_MODEL", "env-model")
+    assert orchestrator.resolve_planner_model(by_id["everyday"]) == "env-model"
+    assert orchestrator.resolve_planner_model(by_id["everyday"], "custom") == "custom"
+
+
 def test_choose_profile_keywords_and_validation():
     assert orchestrator.choose_profile("fix the NPC contract")["id"] == "forge"
     assert orchestrator.choose_profile("heavy full repo rewrite")["id"] == "heavy-coding"

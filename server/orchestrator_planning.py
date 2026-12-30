@@ -30,6 +30,24 @@ async def _loader_ids(port: int) -> set[str]:
 def _profiles() -> list[dict]:
     return list(SWARM_PROFILES)
 
+def resolve_planner_model(profile: Optional[dict] = None,
+                          explicit: Optional[str] = None) -> str:
+    """Model the orchestrator uses for planning/critique/regression tests.
+
+    Explicit pick or SYRUDAS_ORCHESTRATOR_MODEL wins; otherwise use the chosen
+    profile's planner model so planning does not cold-start a different model
+    on the same GPU as the swarm's agents (e.g. Everyday -> qwen3.8, Forge ->
+    codestral, Heavy -> qwen3-coder-next, Reasoning -> gpt-oss-20b).
+    """
+    if explicit:
+        return explicit
+    env = os.environ.get("SYRUDAS_ORCHESTRATOR_MODEL")
+    if env:
+        return env
+    models = (profile or {}).get("agent_models") or {}
+    return str(models.get("planner") or _PLANNER_MODEL)
+
+
 def choose_profile(goal: str, profile_id: Optional[str] = None) -> dict:
     """Pick an existing profile; a simple keyword fallback when none is given."""
     profiles = _profiles()
@@ -97,8 +115,7 @@ async def plan_tasks(goal: str, base_workspace: str, profiles: list[dict],
                      default_profile: dict, model: Optional[str] = None
                      ) -> Optional[dict]:
     """Ask the local loader model for a small task plan. None = fall back."""
-    model = (model or os.environ.get("SYRUDAS_ORCHESTRATOR_MODEL")
-             or _PLANNER_MODEL)
+    model = resolve_planner_model(default_profile, model)
     try:
         from .model_loader import _loader_dir, _loader_port
         port = _loader_port(_loader_dir())

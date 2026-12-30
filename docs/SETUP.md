@@ -211,7 +211,12 @@ jobs, and everything it writes lands in a folder you choose.
   model profile, override individual role models, pick the **Orchestrator planner**
   (splits your goal into tasks before the swarm starts) or the **Swarm planner**
   (the PlannerAgent inside each run), or point a run at a different workspace
-  folder. Your picks are remembered in the browser.
+  folder. When no orchestrator planner is picked (and
+  `SYRUDAS_ORCHESTRATOR_MODEL` is unset), planning uses the selected profile's
+  planner model (Forge -> Codestral, Everyday -> Qwen 3.8, Heavy ->
+  Qwen3-Coder-Next, Reasoning -> GPT-OSS 20B) so it does not cold-start a
+  different model on the same GPU as the run's agents. Your picks are remembered
+  in the browser.
 - **Runs survive navigation.** Starting a task creates an entry in the
   sidebar's **Swarm runs** list — you can switch to another view or close the
   tab and the run keeps going; click the entry to reattach and watch it

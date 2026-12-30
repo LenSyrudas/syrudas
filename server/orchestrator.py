@@ -34,7 +34,7 @@ from .orchestrator_memory import (
 from .orchestrator_planning import (
     _PLANNER_MODEL, _available_profile, _critique_plan, _loader_model_ids,
     _parse_plan, _profile_models, _profiles, _served_default, choose_profile,
-    plan_tasks,
+    plan_tasks, resolve_planner_model,
 )
 from .orchestrator_utils import (
     _adapt_plan_after_audit, _audit_findings_from_error, _error_signature,
@@ -78,13 +78,15 @@ async def report_bug(workspace: Optional[str], description: str,
                        encoding="utf-8")
     except OSError:
         pass
+    goal = f"Fix this reported bug and keep the regression test passing: {desc}"
+    profile = choose_profile(goal, profile_id)
     test_path = None
     try:
-        test_path = await _generate_regression_test(ws, desc)
+        test_path = await _generate_regression_test(
+            ws, desc, resolve_planner_model(profile))
     except Exception:
         test_path = None
-    goal = f"Fix this reported bug and keep the regression test passing: {desc}"
-    session = await start(goal, workspace=ws, profile_id=profile_id,
+    session = await start(goal, workspace=ws, profile_id=profile["id"],
                           decompose=True)
     return {"ok": True, "workspace": ws, "regression_test": test_path,
             "session": session, "lesson": desc}
@@ -586,7 +588,7 @@ async def preview(goal: str, workspace: Optional[str] = None,
         "profile_id": profile["id"],
         "profile_name": profile["name"],
         "workspace": workspace,
-        "planner_model": planner_model or os.environ.get("SYRUDAS_ORCHESTRATOR_MODEL") or _PLANNER_MODEL,
+        "planner_model": resolve_planner_model(profile, planner_model),
         "agent_models": use_agents,
         "coder_models": use_coders,
         "tasks": tasks,
@@ -630,6 +632,7 @@ async def start(goal: str, workspace: Optional[str] = None,
 
     if decompose:
         planned = None
+        planner_model_used = resolve_planner_model(profile, planner_model)
         if plan_override:
             planned = _parse_plan(json.dumps(plan_override), workspace,
                                   profiles, profile)
@@ -653,8 +656,7 @@ async def start(goal: str, workspace: Optional[str] = None,
             "started_at": time.time(),
             "preflight": preflight,
             "strategy": "approved-plan" if plan_override else "llm-decompose",
-            "planner_model": planner_model or os.environ.get(
-                "SYRUDAS_ORCHESTRATOR_MODEL") or _PLANNER_MODEL,
+            "planner_model": planner_model_used,
             "summary": (planned or {}).get("summary", ""),
             "agent_models": use_agents,
             "coder_models": use_coders,
