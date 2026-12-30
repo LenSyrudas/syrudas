@@ -20,19 +20,19 @@ from reportlab.platypus import (
 )
 from reportlab.platypus.tableofcontents import TableOfContents
 
-# Body text is set at 11.5pt inside 1.25in margins, which puts a line at about
-# 78 characters. The previous 10pt/0.9in setting measured ~100 characters per
-# line - well past the 50-75 that reads comfortably, and the single biggest
-# readability problem in the document regardless of vocabulary.
-MARGIN = 1.25 * inch
-BODY_SIZE = 11.5
+# Compact layout: 11pt body inside 1.0in side margins puts a line at about
+# 84 characters (still comfortable) and fits noticeably more text per page
+# than the previous 11.5pt/1.25in setting, which left pages half-empty when
+# kept-together tables and diagrams jumped to the next page.
+MARGIN = 1.0 * inch
+BODY_SIZE = 11.0
 
 # A heading needs enough room beneath it to be worth starting: its own block is
-# ~39pt, so this leaves at least three lines of body text. Below that, break to
+# ~36pt, so this leaves room for a couple of body lines. Below that, break to
 # the next page rather than stranding the heading at the foot of this one.
 # Deliberately not reportlab's keepWithNext, which binds the heading to the
 # WHOLE next paragraph and pushes headings off pages that had ample room.
-SECTION_HEADROOM = 1.25 * inch
+SECTION_HEADROOM = 0.8 * inch
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "docs" / "WHITEPAPER.md"
@@ -50,31 +50,32 @@ DIM = colors.HexColor("#5a6172")
 CODE_BG = colors.HexColor("#f2f4f8")
 BORDER = colors.HexColor("#c9cfdb")
 
-BASE = dict(fontName="Helvetica", fontSize=BODY_SIZE, leading=17, textColor=INK)
+BASE = dict(fontName="Helvetica", fontSize=BODY_SIZE, leading=15.4,
+            textColor=INK)
 STYLES = {
-    "title": ParagraphStyle("title", fontName="Helvetica-Bold", fontSize=21,
-                            leading=26, textColor=INK, spaceAfter=4),
-    "meta": ParagraphStyle("meta", fontName="Helvetica", fontSize=10.5,
-                           leading=14, textColor=DIM, spaceAfter=10),
-    "h1": ParagraphStyle("h1", fontName="Helvetica-Bold", fontSize=14.5,
-                         leading=18, textColor=ACCENT, spaceBefore=18, spaceAfter=7),
+    "title": ParagraphStyle("title", fontName="Helvetica-Bold", fontSize=20,
+                            leading=24, textColor=INK, spaceAfter=3),
+    "meta": ParagraphStyle("meta", fontName="Helvetica", fontSize=10,
+                           leading=13, textColor=DIM, spaceAfter=8),
+    "h1": ParagraphStyle("h1", fontName="Helvetica-Bold", fontSize=14,
+                         leading=17, textColor=ACCENT, spaceBefore=14, spaceAfter=5),
     # Ragged right rather than justified: without hyphenation, justifying this
     # measure opens rivers of white space and irregular word gaps, which costs
     # more legibility than the tidy right edge buys.
-    # allowWidows/allowOrphans=0: never leave a paragraph's first or last line
-    # alone on the far side of a page break.
-    "body": ParagraphStyle("body", spaceAfter=9,
-                           allowWidows=0, allowOrphans=0, **BASE),
-    "bullet": ParagraphStyle("bullet", leftIndent=18, bulletIndent=5,
-                             spaceAfter=6, allowWidows=0, allowOrphans=0, **BASE),
-    "code": ParagraphStyle("code", fontName="Courier", fontSize=7.4, leading=9.2,
+    # Widows/orphans are allowed here so a page can fill to the bottom instead
+    # of pushing whole paragraphs forward and leaving blank space.
+    "body": ParagraphStyle("body", spaceAfter=7,
+                           allowWidows=1, allowOrphans=1, **BASE),
+    "bullet": ParagraphStyle("bullet", leftIndent=16, bulletIndent=4,
+                             spaceAfter=4, allowWidows=1, allowOrphans=1, **BASE),
+    "code": ParagraphStyle("code", fontName="Courier", fontSize=7.4, leading=8.8,
                            textColor=INK, backColor=CODE_BG, borderColor=BORDER,
-                           borderWidth=0.6, borderPadding=7, spaceBefore=4, spaceAfter=8),
-    "cell": ParagraphStyle("cell", fontName="Helvetica", fontSize=9.5,
-                           leading=13, textColor=INK),
-    "cellhead": ParagraphStyle("cellhead", fontName="Helvetica-Bold", fontSize=9.5,
-                               leading=13, textColor=colors.white),
-    "toc": ParagraphStyle("toc", fontName="Helvetica", fontSize=11, leading=17,
+                           borderWidth=0.6, borderPadding=5, spaceBefore=3, spaceAfter=6),
+    "cell": ParagraphStyle("cell", fontName="Helvetica", fontSize=9,
+                           leading=11.6, textColor=INK),
+    "cellhead": ParagraphStyle("cellhead", fontName="Helvetica-Bold", fontSize=9,
+                               leading=11.6, textColor=colors.white),
+    "toc": ParagraphStyle("toc", fontName="Helvetica", fontSize=10.5, leading=14.5,
                           textColor=INK),
 }
 
@@ -105,13 +106,19 @@ def make_table(rows: list[list[str]], width: float) -> Table:
     data = [[Paragraph(inline(c), STYLES["cellhead"]) for c in rows[0]]]
     for row in rows[1:]:
         data.append([Paragraph(inline(c), STYLES["cell"]) for c in row])
-    table = Table(data, colWidths=[width / len(rows[0])] * len(rows[0]))
+    # repeatRows keeps the header on every page when a long table splits;
+    # the table is no longer wrapped in KeepTogether (which pushed a tall
+    # table to the next page and left the previous page mostly blank).
+    table = Table(data, colWidths=[width / len(rows[0])] * len(rows[0]),
+                  repeatRows=1)
     table.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, 0), ACCENT),
         ("GRID", (0, 0), (-1, -1), 0.5, BORDER),
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
-        ("TOPPADDING", (0, 0), (-1, -1), 4),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+        ("TOPPADDING", (0, 0), (-1, -1), 3),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+        ("LEFTPADDING", (0, 0), (-1, -1), 5),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 5),
         ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, CODE_BG]),
     ]))
     return table
@@ -139,10 +146,15 @@ def parse(md: str, text_width: float):
             while i < len(lines) and not lines[i].strip().startswith("```"):
                 block.append(lines[i])
                 i += 1
-            # a diagram split down the middle is unreadable; keep it whole
-            # (KeepTogether degrades to a normal split if it exceeds a page)
-            story.append(KeepTogether(XPreformatted(
-                esc("\n".join(block).translate(BOX_TO_ASCII)), STYLES["code"])))
+            # Short snippets stay whole; tall diagrams/code blocks are allowed
+            # to split so a block near the foot of a page cannot leave a large
+            # blank area above it.
+            code_flow = XPreformatted(
+                esc("\n".join(block).translate(BOX_TO_ASCII)), STYLES["code"])
+            if len(block) <= 10:
+                story.append(KeepTogether(code_flow))
+            else:
+                story.append(code_flow)
         elif stripped == "{{CONTENTS}}":
             flush_para()
             toc = TableOfContents()
@@ -165,11 +177,11 @@ def parse(md: str, text_width: float):
                 i += 1
             i -= 1
             if rows:
-                # a table cut across a page loses its header row and its
-                # meaning; these are all small enough to keep whole
-                story.append(KeepTogether([
-                    Spacer(1, 3), make_table(rows, text_width), Spacer(1, 7),
-                ]))
+                # Long tables split with the header repeated (repeatRows=1 in
+                # make_table) rather than jumping whole to the next page.
+                story.append(Spacer(1, 2))
+                story.append(make_table(rows, text_width))
+                story.append(Spacer(1, 5))
         elif re.match(r"^(-|\d+\.)\s+", stripped):
             flush_para()
             m = re.match(r"^(-|\d+\.)\s+(.*)$", stripped)
@@ -182,9 +194,9 @@ def parse(md: str, text_width: float):
                                    bulletText=marker))
         elif stripped == "---":
             flush_para()
-            story.append(Spacer(1, 4))
+            story.append(Spacer(1, 2))
             story.append(HRFlowable(width="100%", thickness=0.6, color=BORDER))
-            story.append(Spacer(1, 6))
+            story.append(Spacer(1, 4))
         elif stripped.startswith("**Version"):
             story.append(Paragraph(inline(stripped.strip("*")), STYLES["meta"]))
         elif not stripped:
@@ -222,7 +234,7 @@ def main() -> int:
     doc = WhitepaperDoc(
         str(OUT), pagesize=letter,
         leftMargin=MARGIN, rightMargin=MARGIN,
-        topMargin=0.8 * inch, bottomMargin=0.95 * inch,
+        topMargin=0.65 * inch, bottomMargin=0.82 * inch,
         title="Syrudas AI: A Local-First AI Workspace with Pluggable Model Providers",
         author="Len",
     )
