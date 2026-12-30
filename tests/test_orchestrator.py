@@ -468,6 +468,116 @@ def test_parse_plan_keeps_valid_agent_directives(tmp_path):
     assert plan["tasks"][0]["agents"] == ["explorer", "docs"]
 
 
+def test_parse_plan_prepends_original_goal_to_task_briefs(tmp_path):
+    import json as _json
+
+    profiles = orchestrator._profiles()
+    forge = orchestrator.choose_profile("x", "forge")
+    goal = "Build a Python CLI todo app with JSON persistence"
+    content = _json.dumps({"tasks": [{
+        "id": "a", "title": "A",
+        "task": "Implement the app following the spec",
+        "workspace": str(tmp_path), "depends_on": [],
+    }]})
+    plan = orchestrator._parse_plan(content, str(tmp_path), profiles, forge,
+                                    goal=goal)
+    assert plan["tasks"][0]["task"].startswith(f"Original goal: {goal}")
+    content2 = _json.dumps({"tasks": [{
+        "id": "a", "title": "A",
+        "task": f"{goal}: add, list, done, delete",
+        "workspace": str(tmp_path), "depends_on": [],
+    }]})
+    plan2 = orchestrator._parse_plan(content2, str(tmp_path), profiles, forge,
+                                     goal=goal)
+    assert "Original goal:" not in plan2["tasks"][0]["task"]
+
+
+def test_parse_plan_links_spec_file_and_acceptance(tmp_path):
+    import json as _json
+
+    profiles = orchestrator._profiles()
+    forge = orchestrator.choose_profile("x", "forge")
+    content = _json.dumps({"tasks": [
+        {"id": "a", "title": "Define the specification",
+         "task": "Create a spec for the todo app",
+         "workspace": str(tmp_path), "depends_on": []},
+        {"id": "b", "title": "Implement",
+         "task": "Implement the app based on the specification",
+         "workspace": str(tmp_path), "depends_on": ["a"]},
+    ]})
+    plan = orchestrator._parse_plan(content, str(tmp_path), profiles, forge,
+                                    goal="Build a todo app")
+    spec_task, impl_task = plan["tasks"]
+    assert "docs/spec.md" in spec_task["task"]
+    assert "Write the specification" in spec_task["task"]
+    assert "docs/spec.md" in impl_task["task"]
+    assert "Read docs/spec.md" in impl_task["task"]
+    assert "Acceptance criteria:" in spec_task["task"]
+    assert "Acceptance criteria:" in impl_task["task"]
+    assert "Original goal: Build a todo app" in spec_task["task"]
+
+
+def test_run_used_mock_detects_mock_fallback():
+    mock_events = ('{"type":"swarm_stderr","line":"[llm] Falling back to '
+                   'FakeLLMClient (offline mock mode)."}')
+    assert orchestrator._run_used_mock({"events": mock_events})
+    assert not orchestrator._run_used_mock(
+        {"events": '{"type":"run_end","success":true}'})
+
+
+def test_plan_loop_rejects_mock_fallback_success(monkeypatch):
+    store = {"orch1": {
+        "id": "orch1", "goal": "g", "workspace": "W1", "profile_id": "forge",
+        "status": "running", "error": "",
+        "plan": {"tasks": [{
+            "id": "t1", "title": "A", "workspace": "W1",
+            "profile_id": "forge", "task": "do A", "original_task": "do A",
+            "depends_on": [], "status": "pending", "run_id": None,
+            "attempts": 0, "error": "", "agent_models": {},
+            "coder_models": []}]},
+        "current_run_id": None, "run_ids": [], "attempts": 0,
+    }}
+    started = []
+
+    async def get(sid):
+        return dict(store[sid])
+
+    async def update(sid, **fields):
+        store[sid].update(fields)
+
+    async def get_swarm_run(rid):
+        return {
+            "id": rid, "status": "success", "error_summary": "",
+            "events": ('{"type":"swarm_stderr","line":"[llm] Falling back to '
+                       'FakeLLMClient (offline mock mode)."}'),
+        }
+
+    async def fake_start(message, workspace, agent_models, coder_models,
+                         **kwargs):
+        started.append(message)
+        return {"id": "r1", "workspace": workspace}, None
+
+    async def fake_sleep(_seconds):
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(orchestrator.db, "get_orchestrator_run", get)
+    monkeypatch.setattr(orchestrator.db, "update_orchestrator_run", update)
+    monkeypatch.setattr(orchestrator.db, "get_swarm_run", get_swarm_run)
+    monkeypatch.setattr(orchestrator, "start_swarm_run", fake_start)
+    monkeypatch.setattr(orchestrator, "_active_run_in_workspace", lambda ws: False)
+    monkeypatch.setattr(orchestrator.asyncio, "sleep", fake_sleep)
+
+    try:
+        asyncio.run(orchestrator._plan_loop("orch1"))
+    except asyncio.CancelledError:
+        pass
+    task = store["orch1"]["plan"]["tasks"][0]
+    assert task["attempts"] == 1
+    assert task["status"] == "pending"
+    assert "mock" in (task["error"] or "").lower()
+    assert len(started) == 1
+
+
 def test_parse_plan_accepts_forward_deps_and_drops_cycles(tmp_path):
     import json as _json
 

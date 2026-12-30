@@ -162,7 +162,8 @@ def test_plan_tasks_prompt_includes_skill_cards(tmp_path, monkeypatch):
     forge = planning.choose_profile("x", "forge")
     result = asyncio.run(planning.plan_tasks(
         "build it", str(tmp_path), profiles, forge, model="codestral"))
-    assert result and result["tasks"][0]["task"] == "build it"
+    assert result and "build it" in result["tasks"][0]["task"]
+    assert "Acceptance criteria:" in result["tasks"][0]["task"]
     system = _FakeClient.captured[0]["messages"][0]["content"]
     assert "# Active Skill Cards" in system
     for heading in ("Orchestrating Agents", "Grill With Docs", "To Spec",

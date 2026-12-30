@@ -153,6 +153,19 @@ async def plan_tasks(goal: str, base_workspace: str, profiles: list[dict],
         "directory; independent tasks in different workspaces may run in "
         "parallel; tasks in the same workspace run sequentially; depends_on "
         "may only name earlier task ids; prefer one task if unsure. "
+        "Keep plans proportionate: a small goal is one task, not a chain of "
+        "design/implement/verify/docs/test tasks. Use the default profile for "
+        "every task unless a task genuinely needs a different one; do not "
+        "switch profiles within one plan for a small goal. "
+        "Every task brief must be self-contained: include the original goal "
+        "and the concrete requirements and acceptance criteria for that task. "
+        "Never write 'implement the spec' or 'follow the plan' without either "
+        "restating the needed details in the brief or naming an exact spec "
+        "file that an earlier task writes in the workspace (docs/spec.md). "
+        "If a task produces a design or spec, require the agents to write it "
+        "to docs/spec.md in the workspace (Problem, User Stories, Acceptance "
+        "criteria, Interfaces, Testing decisions, Out of Scope) and tell "
+        "dependent tasks to read that file. "
         "If project_memory, prior_sessions or global_lessons are provided, "
         "build on them: do not redo work already completed, respect recorded "
         "decisions and gotchas, and avoid repeating approaches that failed "
@@ -209,7 +222,8 @@ async def plan_tasks(goal: str, base_workspace: str, profiles: list[dict],
                 await asyncio.sleep(2)
                 continue
             return None
-    planned = _parse_plan(content, base_workspace, profiles, default_profile)
+    planned = _parse_plan(content, base_workspace, profiles, default_profile,
+                          goal=goal)
     if planned is not None:
         try:
             revised = await _critique_plan(
@@ -260,6 +274,14 @@ async def _critique_plan(goal: str, base_workspace: str, profiles: list[dict],
         "(explorer, polisher, compiler, asset, docs, release) only when the "
         "task genuinely does not need them; always-on agents (planner, coder, "
         "reviewer, tester, debugger, archivist, auditor) are never disabled.\n"
+        "Reject any task brief that refers to 'the spec' or 'the plan' "
+        "without restating the requirements or naming an exact spec file "
+        "(docs/spec.md) an earlier task writes; every brief must restate the "
+        "original goal and concrete acceptance criteria. Keep plans "
+        "proportionate: collapse over-decomposed chains for small goals into "
+        "one self-contained task. Keep all tasks on the default profile "
+        "unless one genuinely needs a different model; avoid profile/model "
+        "switching inside one plan.\n"
         f"Available profiles:\n{profile_lines}"
     )
     system = apply_skills(system, "critic")
@@ -289,14 +311,17 @@ async def _critique_plan(goal: str, base_workspace: str, profiles: list[dict],
         content = (data.get("choices") or [{}])[0].get("message", {}).get("content", "")
     except Exception:
         return None
-    return _parse_plan(content, base_workspace, profiles, default_profile)
+    return _parse_plan(content, base_workspace, profiles, default_profile,
+                       goal=goal)
 
 def _parse_plan(content: str, base_workspace: str, profiles: list[dict],
-                default_profile: dict) -> Optional[dict]:
+                default_profile: dict, goal: str = "") -> Optional[dict]:
     """Validate a planner reply into task dicts.
 
     Unknown profiles and non-existent workspaces fall back to the defaults;
     dependencies may only point at earlier tasks so the plan is acyclic.
+    Every task brief is prefixed with the original goal so a child run never
+    loses it when a plan splits the work across tasks.
     """
     data = _extract_json(content)
     if not isinstance(data, dict):
@@ -320,6 +345,10 @@ def _parse_plan(content: str, base_workspace: str, profiles: list[dict],
                         or raw.get("description") or "").strip()
         if not task_text:
             continue
+        goal_text = " ".join(str(goal or "").split())
+        if goal_text and goal_text.lower() not in " ".join(task_text.split()).lower():
+            task_text = (f"Original goal: {goal_text}\n\n"
+                         f"Your part of the goal: {task_text}")
         workspace = str(raw.get("workspace") or base_workspace).strip()
         if not os.path.isabs(workspace) or not os.path.isdir(workspace):
             workspace = base_workspace
@@ -382,5 +411,30 @@ def _parse_plan(content: str, base_workspace: str, profiles: list[dict],
                 continue
             graph[tid].add(target)
             task["depends_on"].append(target)
+    # Deterministic handoff guards: a spec task that feeds other tasks must
+    # write docs/spec.md, dependent spec readers must read it, and every brief
+    # carries an explicit acceptance-criteria line.
+    dependents: dict[str, list[str]] = {t["id"]: [] for t in tasks}
+    for task in tasks:
+        for dep in task["depends_on"]:
+            dependents.setdefault(dep, []).append(task["id"])
+    for task in tasks:
+        brief = task["task"]
+        low = f"{task.get('title', '')} {brief}".lower()
+        mentions_spec = bool(re.search(r"\b(spec|specification)\b", low))
+        if mentions_spec and dependents.get(task["id"]) and "docs/spec.md" not in brief:
+            brief += ("\n\nWrite the specification to docs/spec.md in the "
+                      "workspace (Problem, User Stories, Acceptance criteria, "
+                      "Interfaces, Testing decisions, Out of Scope) so later "
+                      "tasks can read it.")
+        if mentions_spec and task["depends_on"] and "docs/spec.md" not in brief:
+            brief += ("\n\nRead docs/spec.md in the workspace before "
+                      "implementing; do not guess requirements.")
+        if "acceptance criteria:" not in brief.lower():
+            brief += ("\n\nAcceptance criteria: the workspace must satisfy "
+                      "the original goal above, with working behaviour "
+                      "verified by tests.")
+        task["task"] = brief
+        task["original_task"] = brief
     return {"summary": str(data.get("summary") or "").strip()[:400],
             "tasks": tasks}

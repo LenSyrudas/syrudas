@@ -50,6 +50,13 @@ def _run_made_changes(row: Optional[dict]) -> bool:
                 return True
     return False
 
+def _run_used_mock(row: Optional[dict]) -> bool:
+    """True when a child run's event stream shows offline mock mode."""
+    events = str((row or {}).get("events") or "")
+    return ("FakeLLMClient" in events or "offline mock mode" in events
+            or "Mock mode enabled" in events)
+
+
 def _escalate_config(holder: dict, profiles: list[dict]) -> str:
     """Rotate coder models or switch to the heavy-coding profile."""
     coders = [c for c in (holder.get("coder_models") or []) if c]

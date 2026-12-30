@@ -39,8 +39,9 @@ from .orchestrator_planning import (
 from .orchestrator_utils import (
     _adapt_plan_after_audit, _audit_findings_from_error, _error_signature,
     _escalate_config, _extract_json, _ignore_snapshot,
-    _iter_workspace_files, _restore_workspace, _run_made_changes, _run_tool,
-    _snapshot_workspace, _workspace_diff, preflight_project,
+    _iter_workspace_files, _restore_workspace, _run_made_changes,
+    _run_tool, _run_used_mock, _snapshot_workspace, _workspace_diff,
+    preflight_project,
 )
 from .routes.swarm import (
     SWARM_PROFILES, _active_run_in_workspace, _python_cmd, _swarm_path,
@@ -147,26 +148,34 @@ async def _supervise(session_id: str, first_run_id: str) -> None:
         last_sig = ""
         stuck_count = 0
         escalations = 0
+        mock_note = ""
         while True:
+            mock_note = ""
             status = await _wait_for_run(session_id, run_id)
             session = await db.get_orchestrator_run(session_id)
             if session is None:
                 return
             if status == "success":
-                snap = (session.get("plan") or {}).get("snapshot_dir")
-                if snap and Path(snap).is_dir():
-                    try:
-                        _workspace_diff(Path(snap), session["workspace"],
-                                        session_id, "single",
-                                        int(session.get("attempts") or 1))
-                        shutil.rmtree(snap, ignore_errors=True)
-                    except Exception:
-                        pass
-                await db.update_orchestrator_run(session_id, status="success",
-                                                 error="")
-                _record_retro(session.get("goal", ""), "success",
-                              attempts=int(session.get("attempts") or 0))
-                return
+                row_check = await db.get_swarm_run(run_id)
+                if _run_used_mock(row_check):
+                    mock_note = ("child run used offline mock LLM "
+                                 "(FakeLLMClient); refusing to count as success")
+                    status = "failed"
+                else:
+                    snap = (session.get("plan") or {}).get("snapshot_dir")
+                    if snap and Path(snap).is_dir():
+                        try:
+                            _workspace_diff(Path(snap), session["workspace"],
+                                            session_id, "single",
+                                            int(session.get("attempts") or 1))
+                            shutil.rmtree(snap, ignore_errors=True)
+                        except Exception:
+                            pass
+                    await db.update_orchestrator_run(session_id, status="success",
+                                                     error="")
+                    _record_retro(session.get("goal", ""), "success",
+                                  attempts=int(session.get("attempts") or 0))
+                    return
             if status == "stopped" or session_id in _STOPPING:
                 await db.update_orchestrator_run(
                     session_id, status="stopped", error="stopped by user")
@@ -180,7 +189,7 @@ async def _supervise(session_id: str, first_run_id: str) -> None:
                     session_id, status="stopped", error="stopped by user")
                 return
             run_row = await db.get_swarm_run(run_id)
-            summary = (run_row or {}).get("error_summary") or ""
+            summary = mock_note or (run_row or {}).get("error_summary") or ""
             snap = plan.get("snapshot_dir")
             if snap and Path(snap).is_dir():
                 try:
@@ -395,6 +404,12 @@ async def _plan_loop(session_id: str) -> None:
                 if row.get("status") == "running":
                     continue
                 rstatus = str(row.get("status") or "failed")
+                if rstatus == "success" and _run_used_mock(row):
+                    rstatus = "failed"
+                    row = {**(row or {}),
+                           "error_summary": ("child run used offline mock LLM "
+                                             "(FakeLLMClient); refusing to "
+                                             "count as success")}
                 if rstatus == "success":
                     snap = task.get("snapshot_dir")
                     if snap and Path(snap).is_dir():
@@ -635,7 +650,7 @@ async def start(goal: str, workspace: Optional[str] = None,
         planner_model_used = resolve_planner_model(profile, planner_model)
         if plan_override:
             planned = _parse_plan(json.dumps(plan_override), workspace,
-                                  profiles, profile)
+                                  profiles, profile, goal=goal)
             if planned is not None:
                 planned["summary"] = str(plan_override.get("summary")
                                          or planned.get("summary") or "")
