@@ -1471,6 +1471,14 @@ body {
   flex-direction: column;
   height: 100%;
   width: 100%;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* The launch card, agent cards and stats have natural heights; never let
+   flexbox shrink them into the event log and cut the log viewer off. */
+.swarm > * {
+  flex-shrink: 0;
 }
 
 .swarm-head {
@@ -1499,9 +1507,14 @@ body {
 }
 
 .swarm-list {
-  flex: 1;
+  flex: 0 0 auto;
+  height: clamp(260px, 42vh, 520px);
   overflow-y: auto;
+  margin-bottom: 12px;
   padding: 10px 24px;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-alt);
   font-family: var(--font);
   font-size: 14px;
   line-height: 1.5;
