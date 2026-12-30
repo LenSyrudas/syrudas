@@ -4,6 +4,10 @@
 
 ---
 
+## Contents
+
+{{CONTENTS}}
+
 ## In brief
 
 Syrudas AI is a program you install on your own Windows PC. It gives you a chat
@@ -34,10 +38,6 @@ for readers who want that level of detail. **Key terms**, immediately below,
 defines the technical vocabulary that recurs throughout; Sections 1 and 2 give
 the reasoning and the overall shape; the remaining sections take each part in
 turn, and Section 21 is a candid account of what the system does not yet do well.
-
-## Contents
-
-{{CONTENTS}}
 
 ## Key terms
 
