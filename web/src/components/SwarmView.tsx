@@ -83,6 +83,35 @@ function pick(ev: SwarmEvent, ...keys: string[]): unknown {
   return undefined
 }
 
+function shortValue(value: unknown, max = 180): string {
+  if (value === null || value === undefined) return ''
+  if (typeof value === 'string') {
+    const flat = value.replace(/\s+/g, ' ').trim()
+    return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat
+  }
+  if (Array.isArray(value)) {
+    const items = value.slice(0, 4).map((v) => shortValue(v, 60)).filter(Boolean)
+    const more = value.length > 4 ? ` +${value.length - 4}` : ''
+    return items.join(', ') + more
+  }
+  if (typeof value === 'object') return shortValue(JSON.stringify(value), max)
+  return String(value)
+}
+
+function eventSummary(ev: SwarmEvent): string {
+  const type = String(ev.type ?? 'event')
+  const parts: string[] = []
+  for (const [key, value] of Object.entries(ev)) {
+    if (key === 'type' || key === 'ts' || value === undefined || value === null || value === '') continue
+    const rendered = shortValue(
+      value,
+      key === 'error' || key === 'reason' || key === 'line' ? 240 : 120,
+    )
+    if (rendered) parts.push(`${key}: ${rendered}`)
+  }
+  return parts.length ? `${type} — ${parts.join(' · ')}` : type
+}
+
 function toRow(ev: SwarmEvent): Omit<Row, 'id'> {
   const type = ev.type ?? ''
   if (type === 'stage_start') {
@@ -114,9 +143,58 @@ function toRow(ev: SwarmEvent): Omit<Row, 'id'> {
       error: !success,
     }
   }
+  if (type === 'run_start') {
+    const task = shortValue(pick(ev, 'task', 'goal'), 200)
+    return { kind: 'other', text: `Run started${task ? ` — ${task}` : ''}` }
+  }
+  if (type === 'swarm_stderr' || type === 'stderr' || type === 'swarm_stdout' || type === 'stdout') {
+    const line = shortValue(pick(ev, 'line', 'message', 'text'), 400)
+    const isErr = type !== 'swarm_stdout' && type !== 'stdout'
+    return {
+      kind: 'other',
+      text: `${isErr ? 'stderr' : 'stdout'}: ${line || '(empty)'}`,
+      error: isErr && /error|fail|503|exception|traceback/i.test(line),
+    }
+  }
+  if (type === 'coder_assigned') {
+    const subtask = shortValue(pick(ev, 'subtask', 'task'), 80)
+    const model = shortValue(pick(ev, 'model'), 80)
+    return {
+      kind: 'other',
+      text: `Coder assigned${subtask ? ` — ${subtask}` : ''}${model ? ` (${model})` : ''}`,
+    }
+  }
+  if (type === 'test_result') {
+    const status = shortValue(pick(ev, 'status'), 40) || 'unknown'
+    const code = pick(ev, 'exit_code')
+    const command = shortValue(pick(ev, 'command'), 120)
+    const tail = shortValue(pick(ev, 'output_tail'), 300)
+    return {
+      kind: 'other',
+      text: `Tests ${status}${code !== undefined && code !== null ? ` (exit ${code})` : ''}${command ? ` — ${command}` : ''}${tail ? ` — ${tail}` : ''}`,
+      error: /fail|error/i.test(status) || (typeof code === 'number' && code !== 0),
+    }
+  }
+  if (type === 'fix_iteration') {
+    const iteration = pick(ev, 'iteration')
+    const reason = shortValue(pick(ev, 'reason'), 240)
+    return {
+      kind: 'other',
+      text: `Fix iteration${iteration !== undefined ? ` ${iteration}` : ''}${reason ? ` — ${reason}` : ''}`,
+    }
+  }
+  if (type === 'sandbox_failed' || type === 'sandbox_retry') {
+    const files = shortValue(pick(ev, 'files'), 200)
+    const command = shortValue(pick(ev, 'command'), 140)
+    return {
+      kind: 'other',
+      text: `${type === 'sandbox_failed' ? 'Sandbox failed' : 'Sandbox retry'}${files ? ` — ${files}` : ''}${command ? ` — ${command}` : ''}`,
+      error: type === 'sandbox_failed',
+    }
+  }
   return {
     kind: 'other',
-    text: JSON.stringify(ev),
+    text: eventSummary(ev),
     error: /error|fail/i.test(type) || Boolean(ev.error) || Boolean(ev.stderr),
   }
 }

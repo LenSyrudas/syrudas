@@ -1510,16 +1510,17 @@ body {
   flex: 0 0 auto;
   height: clamp(260px, 42vh, 520px);
   overflow-y: auto;
-  margin-bottom: 12px;
-  padding: 10px 24px;
-  border-top: 1px solid var(--border);
-  border-bottom: 1px solid var(--border);
-  background: var(--bg-alt);
+  margin: 0 24px 16px;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-card);
   font-family: var(--font);
-  font-size: 14px;
+  font-size: 13px;
   line-height: 1.5;
   white-space: pre-wrap;
   word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 .swarm-row {
@@ -1706,35 +1707,57 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 0 24px 6px;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin-top: 10px;
+  padding: 14px 24px 8px;
+  border-top: 1px solid var(--border);
 }
 
 .swarm-log-head .swarm-section-head {
   padding: 0;
-}
-
-.swarm-log-head {
-  flex-wrap: wrap;
+  white-space: nowrap;
 }
 
 .swarm-log-tools {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  justify-content: flex-end;
+  gap: 8px;
+  flex: 1 1 420px;
 }
 
 .swarm-log-search {
-  width: 160px;
-  max-width: 220px;
-  padding: 4px 8px;
+  flex: 1 1 180px;
+  min-width: 140px;
+  max-width: 260px;
+  padding: 5px 10px;
   font-size: 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
 }
 
 .swarm-log-filters {
-  display: flex;
-  gap: 6px;
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg);
+}
+
+.swarm-log-filters .chip {
+  border-color: transparent;
+  background: transparent;
+  padding: 3px 9px;
+}
+
+.swarm-log-filters .chip.chip-active {
+  border-color: var(--accent);
+  background: var(--accent-soft, rgba(124, 108, 255, 0.15));
 }
 
 .swarm-error {
