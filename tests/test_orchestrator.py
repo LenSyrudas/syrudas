@@ -310,6 +310,22 @@ def test_resolve_planner_model_follows_profile_with_env_override(monkeypatch):
     assert orchestrator.resolve_planner_model(by_id["everyday"], "custom") == "custom"
 
 
+def test_preview_with_explicit_profile_offers_only_that_profile(monkeypatch):
+    captured = {}
+
+    async def fake_plan(goal, workspace, profiles, default_profile, model=None):
+        captured["profiles"] = [p["id"] for p in profiles]
+        return {"summary": "one", "tasks": [{
+            "id": "t1", "title": "Build", "workspace": workspace or "W",
+            "profile_id": "forge", "task": "build it", "depends_on": [],
+            "status": "pending", "run_id": None, "attempts": 0, "error": "",
+            "agent_models": {}, "coder_models": []}]}
+
+    monkeypatch.setattr(orchestrator, "plan_tasks", fake_plan)
+    asyncio.run(orchestrator.preview("build x", "W", "forge"))
+    assert captured["profiles"] == ["forge"]
+
+
 def test_choose_profile_keywords_and_validation():
     assert orchestrator.choose_profile("fix the NPC contract")["id"] == "forge"
     assert orchestrator.choose_profile("heavy full repo rewrite")["id"] == "heavy-coding"

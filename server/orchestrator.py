@@ -580,8 +580,13 @@ async def preview(goal: str, workspace: Optional[str] = None,
         raise HTTPException(400, "A goal is required")
     profiles = _profiles()
     profile = choose_profile(goal, profile_id)
+    # An explicit profile pick means every planned task stays on that profile;
+    # letting the planner assign heavy-coding/reasoning to one task forces
+    # needless model swaps and loader churn. The UI can still edit a task's
+    # profile before approving.
+    offered = [profile] if profile_id else profiles
     workspace = await resolve_workspace(workspace)
-    planned = await plan_tasks(goal, workspace, profiles, profile, planner_model)
+    planned = await plan_tasks(goal, workspace, offered, profile, planner_model)
     if planned is None:
         if profile_id is None and agent_models is None and coder_models is None:
             # Same rule as start(): only the goal-keyword pick is checked
@@ -635,6 +640,7 @@ async def start(goal: str, workspace: Optional[str] = None,
             detail += " (" + preflight["report"] + ")"
         raise HTTPException(400, detail)
     profiles = _profiles()
+    offered = [profile] if profile_id else profiles
     if profile_id is None and agent_models is None and coder_models is None:
         # The goal-keyword pick can name a profile the live loader cannot
         # serve ("design"/"plan" -> reasoning, whose coder is qwen3.8). The
@@ -655,7 +661,7 @@ async def start(goal: str, workspace: Optional[str] = None,
                 planned["summary"] = str(plan_override.get("summary")
                                          or planned.get("summary") or "")
         elif not plan_override:
-            planned = await plan_tasks(goal, workspace, profiles, profile,
+            planned = await plan_tasks(goal, workspace, offered, profile,
                                        planner_model)
         if planned is None:
             profile = await _available_profile(profile, profiles)
