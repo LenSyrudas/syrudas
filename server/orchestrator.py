@@ -58,6 +58,29 @@ def _uses_exclusive(task: dict) -> bool:
     used.update(task.get("coder_models") or [])
     return bool(used & _EXCLUSIVE_MODELS)
 
+
+def _apply_model_overrides(planned: Optional[dict],
+                           agent_models: Optional[dict] = None,
+                           coder_models: Optional[list[str]] = None
+                           ) -> Optional[dict]:
+    """Honor explicit per-run model picks on every planned task.
+
+    _parse_plan fills task-level agent_models/coder_models from the selected
+    profile. A caller that explicitly overrides a role or the coder ensemble
+    (for example pinning every role to one model) must not be silently
+    reverted to the profile when a plan is used or previewed.
+    """
+    if not planned or not planned.get("tasks"):
+        return planned
+    for task in planned["tasks"]:
+        if agent_models:
+            merged = dict(task.get("agent_models") or {})
+            merged.update(agent_models)
+            task["agent_models"] = merged
+        if coder_models:
+            task["coder_models"] = list(coder_models)
+    return planned
+
 async def report_bug(workspace: Optional[str], description: str,
                      project: Optional[str] = None,
                      profile_id: Optional[str] = None) -> dict:
@@ -608,6 +631,7 @@ async def preview(goal: str, workspace: Optional[str] = None,
         tasks = _single_task_plan(goal, workspace, profile, use_agents, use_coders)["tasks"]
         summary = "single task (planner unavailable or not used)"
     else:
+        _apply_model_overrides(planned, agent_models, coder_models)
         tasks = planned["tasks"]
         summary = planned.get("summary", "")
         use_agents = dict(agent_models or {}) or (profile.get("agent_models") or {})
@@ -679,6 +703,8 @@ async def start(goal: str, workspace: Optional[str] = None,
                 use_agents = profile.get("agent_models") or {}
             if not coder_models:
                 use_coders = profile.get("coder_models") or []
+        else:
+            _apply_model_overrides(planned, agent_models, coder_models)
         plan = {
             "profile_id": profile["id"],
             "profile_name": profile["name"],

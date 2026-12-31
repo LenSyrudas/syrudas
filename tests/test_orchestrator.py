@@ -389,6 +389,38 @@ def test_preview_with_explicit_profile_offers_only_that_profile(monkeypatch):
     assert captured["profiles"] == ["forge"]
 
 
+def test_explicit_model_overrides_apply_to_planned_tasks():
+    planned = {"tasks": [{
+        "id": "t1",
+        "agent_models": {"coder": "profile-coder", "reviewer": "profile-rev"},
+        "coder_models": ["profile-coder", "profile-extra"],
+    }]}
+    out = orchestrator._apply_model_overrides(
+        planned, {"coder": "pinned"}, ["pinned"])
+    task = out["tasks"][0]
+    assert task["agent_models"]["coder"] == "pinned"
+    assert task["agent_models"]["reviewer"] == "profile-rev"
+    assert task["coder_models"] == ["pinned"]
+
+
+def test_preview_honors_explicit_model_overrides(monkeypatch):
+    async def fake_plan(goal, workspace, profiles, default_profile, model=None):
+        return {"summary": "one", "tasks": [{
+            "id": "t1", "title": "Build", "workspace": workspace or "W",
+            "profile_id": "forge", "task": "build it", "depends_on": [],
+            "status": "pending", "run_id": None, "attempts": 0, "error": "",
+            "agent_models": {"coder": "profile-coder"},
+            "coder_models": ["profile-coder", "profile-extra"]}]}
+
+    monkeypatch.setattr(orchestrator, "plan_tasks", fake_plan)
+    out = asyncio.run(orchestrator.preview(
+        "build x", "W", "forge", agent_models={"coder": "pinned"},
+        coder_models=["pinned"]))
+    task = out["tasks"][0]
+    assert task["agent_models"]["coder"] == "pinned"
+    assert task["coder_models"] == ["pinned"]
+
+
 def test_collapse_small_same_workspace_plan_to_one_task(tmp_path):
     from server import orchestrator_planning as planning
 
