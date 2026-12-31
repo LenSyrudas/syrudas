@@ -438,10 +438,32 @@ def test_collapse_small_same_workspace_plan_to_one_task(tmp_path):
     assert task["profile_id"] == "forge"
     assert f"Original goal: {goal}" in task["task"]
     assert "Acceptance criteria:" in task["task"]
-    # A large goal keeps its multi-task plan.
+    # A large goal keeps a real multi-component plan.
     big_goal = " ".join(["word"] * 40)
     assert len(planning._collapse_small_plan(
         big_goal, planned, forge)["tasks"]) == 2
+    # A long single-workspace process chain (investigate -> run test ->
+    # analyze -> fix -> verify) collapses: the engine already runs that loop.
+    process_plan = {"summary": "chain", "tasks": [
+        {"id": "t1", "title": "Investigate and fix reported failures",
+         "workspace": str(tmp_path), "profile_id": "forge",
+         "task": "investigate", "depends_on": []},
+        {"id": "t2", "title": "Run failing test before making changes",
+         "workspace": str(tmp_path), "profile_id": "forge",
+         "task": "run test", "depends_on": ["t1"]},
+        {"id": "t3", "title": "Analyze test failure",
+         "workspace": str(tmp_path), "profile_id": "forge",
+         "task": "analyze", "depends_on": ["t2"]},
+        {"id": "t4", "title": "Fix root cause",
+         "workspace": str(tmp_path), "profile_id": "forge",
+         "task": "fix", "depends_on": ["t3"]},
+        {"id": "t5", "title": "Verify rebuild",
+         "workspace": str(tmp_path), "profile_id": "forge",
+         "task": "verify", "depends_on": ["t4"]},
+    ]}
+    collapsed_chain = planning._collapse_small_plan(
+        big_goal, process_plan, forge)
+    assert len(collapsed_chain["tasks"]) == 1
 
 
 def test_choose_profile_keywords_and_validation():

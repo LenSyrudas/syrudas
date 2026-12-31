@@ -235,14 +235,34 @@ async def plan_tasks(goal: str, base_workspace: str, profiles: list[dict],
     return _collapse_small_plan(goal, planned, default_profile)
 
 
+_PROCESS_TASK_RE = re.compile(
+    r"^\s*(?:investigate|analy[sz]e|diagnose|run\s+(?:the\s+)?(?:failing\s+)?"
+    r"(?:tests?|rebuild|build|verification|checks?)|"
+    r"fix\s+(?:the\s+)?(?:root\s+cause|any\s+real\s+failures?|reported\s+"
+    r"failures?)|(?:verify|check|validate)\s+(?:the\s+)?(?:acceptance|"
+    r"rebuild|results?|fixes?)|create\s+(?:a\s+)?follow[- ]?up\s+task|"
+    r"report\s+(?:the\s+)?results?|summari[sz]e)\b", re.IGNORECASE)
+
+
+def _is_process_task(task: dict) -> bool:
+    """A process/meta step (investigate, run tests, verify, report), not a
+    distinct implementation deliverable. The engine already runs its own
+    plan -> implement -> review -> fix -> audit loop inside one child run."""
+    text = " ".join(str(task.get(k) or "") for k in ("title", "task"))
+    return bool(_PROCESS_TASK_RE.search(text))
+
+
 def _collapse_small_plan(goal: str, planned: Optional[dict],
                          profile: dict) -> Optional[dict]:
-    """Keep a short single-workspace goal as ONE self-contained task.
+    """Keep a single-workspace goal as ONE self-contained task.
 
     Small goals were being split into spec/implement/verify/TDD/cleanup
     chains; the spec task then ran the full implementation pipeline and the
-    child planner invented a partial API that failed held-out tests. One task
-    lets the engine build and verify the whole goal directly.
+    child planner invented a partial API that failed held-out tests. Long
+    single-workspace goals are also collapsed when every planned task is a
+    process/meta step (investigate -> run test -> analyze -> fix -> verify):
+    the engine already runs that loop inside one child run, so five
+    sequential tasks would just re-run the full tool stage five times.
     """
     if not planned or not planned.get("tasks"):
         return planned
@@ -252,14 +272,17 @@ def _collapse_small_plan(goal: str, planned: Optional[dict],
         os.path.normcase(os.path.abspath(str(t.get("workspace") or "")))
         for t in tasks
     }
-    if len(tasks) <= 1 or words > 30 or len(workspaces) != 1:
+    process_chain = all(_is_process_task(t) for t in tasks)
+    if (len(tasks) <= 1 or len(workspaces) != 1
+            or (words > 30 and not process_chain)):
         return planned
     goal_text = " ".join(str(goal or "").split())
     brief = (
         f"Original goal: {goal_text}\n\n"
-        "Implement the complete goal in this workspace: build the working "
-        "application/CLI, file persistence where required, and tests. Make "
-        "the real entry point runnable end to end.\n\n"
+        "Complete the original goal in this workspace autonomously: run the "
+        "real build/verification loop, fix only real failures in the source "
+        "files, and do not weaken tests, contract checks or existing "
+        "logging.\n\n"
         "Acceptance criteria: the workspace must satisfy the original goal "
         "above, with working behaviour verified by tests."
     )
