@@ -281,6 +281,29 @@ def test_snapshot_diff_and_restore_workspace(tmp_path, monkeypatch):
     assert not (ws / "new.txt").exists()
 
 
+def test_snapshot_skips_binary_assets_and_case_insensitive_build_dirs(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(orchestrator, "DATA_DIR", tmp_path / "data")
+    ws = tmp_path / "game"
+    (ws / "Dist").mkdir(parents=True)
+    (ws / "unreal_project" / "Intermediate").mkdir(parents=True)
+    (ws / "unreal_project" / "Content").mkdir(parents=True)
+    (ws / "Dist" / "huge.zip").write_bytes(b"x" * 100)
+    (ws / "unreal_project" / "Intermediate" / "obj.obj").write_bytes(b"x")
+    (ws / "unreal_project" / "Content" / "map.uasset").write_bytes(b"x")
+    (ws / "main.py").write_text("print(1)\n", encoding="utf-8")
+    (ws / "README.md").write_text("# Game\n", encoding="utf-8")
+    snap = orchestrator._snapshot_workspace(str(ws), "s1", "t1", 1)
+    assert snap and (snap / "main.py").is_file()
+    assert (snap / "README.md").is_file()
+    assert not (snap / "Dist").exists()
+    assert not (snap / "unreal_project" / "Intermediate").exists()
+    assert not (snap / "unreal_project" / "Content").exists()
+    # Diff is source-only too (binary assets never enter the snapshot).
+    diff = orchestrator._workspace_diff(snap, str(ws), "s1", "t1", 1)
+    assert diff == {"added": [], "modified": [], "deleted": []}
+
+
 def test_preflight_fails_when_node_missing(tmp_path, monkeypatch):
     (tmp_path / "package.json").write_text("{}", encoding="utf-8")
     monkeypatch.setattr(orchestrator.shutil, "which", lambda name: None)

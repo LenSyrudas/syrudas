@@ -17,7 +17,24 @@ from .routes.swarm import _python_cmd
 _SNAPSHOT_IGNORE_DIRS = {
     ".git", "node_modules", ".venv", "venv", "__pycache__", ".pytest_cache",
     ".ruff_cache", "runs", "release", "dist", "build", "site-packages",
+    # Game/Unreal build artifacts (matched case-insensitively below).
+    "intermediate", "saved", "deriveddatacache", "binaries", "stagedbuilds",
+    "logs",
 }
+_SNAPSHOT_IGNORE_LOWER = {d.lower() for d in _SNAPSHOT_IGNORE_DIRS}
+
+# Snapshots only need source/text files: copying 20 GB of Unreal Content and
+# 32 GB of Dist archives before every attempt would wedge the orchestrator.
+_SNAPSHOT_TEXT_SUFFIXES = {
+    ".py", ".pyw", ".cpp", ".cc", ".cxx", ".c", ".h", ".hpp", ".hh", ".cs",
+    ".ini", ".json", ".jsonl", ".md", ".txt", ".uproject", ".uplugin",
+    ".csproj", ".sln", ".bat", ".cmd", ".ps1", ".sh", ".yaml", ".yml",
+    ".toml", ".cfg", ".conf", ".xml", ".spec", ".html", ".htm", ".css",
+    ".scss", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".sql", ".rst",
+    ".csv",
+}
+_SNAPSHOT_TEXT_NAMES = {".gitignore", ".gitattributes", "makefile",
+                        "dockerfile", "requirements.txt"}
 
 
 def _data_dir() -> Path:
@@ -78,7 +95,8 @@ def _escalate_config(holder: dict, profiles: list[dict]) -> str:
 
 def _ignore_snapshot(dirpath: str, names: list[str]) -> set[str]:
     return {n for n in names
-            if n in _SNAPSHOT_IGNORE_DIRS or n.startswith("runs-")}
+            if n.lower() in _SNAPSHOT_IGNORE_LOWER
+            or n.lower().startswith("runs-")}
 
 def _iter_workspace_files(root: Path) -> list[Path]:
     out: list[Path] = []
@@ -86,10 +104,13 @@ def _iter_workspace_files(root: Path) -> list[Path]:
         return out
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames
-                       if d not in _SNAPSHOT_IGNORE_DIRS
-                       and not d.startswith("runs-")]
+                       if d.lower() not in _SNAPSHOT_IGNORE_LOWER
+                       and not d.lower().startswith("runs-")]
         for fn in filenames:
             p = Path(dirpath) / fn
+            if (p.suffix.lower() not in _SNAPSHOT_TEXT_SUFFIXES
+                    and p.name.lower() not in _SNAPSHOT_TEXT_NAMES):
+                continue
             try:
                 if p.stat().st_size > 5_000_000:
                     continue
@@ -110,8 +131,11 @@ def _snapshot_workspace(workspace: str, session_id: str, task_id: str,
     try:
         if dest.exists():
             shutil.rmtree(dest, ignore_errors=True)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(root, dest, ignore=_ignore_snapshot, dirs_exist_ok=True)
+        dest.mkdir(parents=True, exist_ok=True)
+        for rel in _iter_workspace_files(root):
+            target = dest / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(root / rel, target)
         return dest
     except OSError:
         return None
