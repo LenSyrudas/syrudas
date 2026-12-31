@@ -236,10 +236,12 @@ async def plan_tasks(goal: str, base_workspace: str, profiles: list[dict],
 
 
 _PROCESS_TASK_RE = re.compile(
-    r"^\s*(?:investigate|analy[sz]e|diagnose|run\s+(?:the\s+)?(?:failing\s+)?"
-    r"(?:tests?|rebuild|build|verification|checks?)|"
-    r"fix\s+(?:the\s+)?(?:root\s+cause|any\s+real\s+failures?|reported\s+"
-    r"failures?)|(?:verify|check|validate)\s+(?:the\s+)?(?:acceptance|"
+    r"^\s*(?:investigate|analy[sz]e|diagnose|"
+    r"run\s+(?:the\s+)?(?:(?:failing|game|full|headless)\s+)*"
+    r"(?:tests?|rebuild|build|verification|checks?|pipeline|scripts?)|"
+    r"fix\s+(?:the\s+)?(?:root\s+cause|"
+    r"(?:(?:any|real|reported|remaining)\s+)*failures?)|"
+    r"(?:verify|check|validate)\s+(?:the\s+)?(?:acceptance|"
     r"rebuild|results?|fixes?)|create\s+(?:a\s+)?follow[- ]?up\s+task|"
     r"report\s+(?:the\s+)?results?|summari[sz]e)\b", re.IGNORECASE)
 

@@ -464,6 +464,9 @@ def test_collapse_small_same_workspace_plan_to_one_task(tmp_path):
     collapsed_chain = planning._collapse_small_plan(
         big_goal, process_plan, forge)
     assert len(collapsed_chain["tasks"]) == 1
+    for title in ("Run game rebuild", "Fix real failures",
+                  "Run failing test before making changes"):
+        assert planning._is_process_task({"title": title}), title
 
 
 def test_choose_profile_keywords_and_validation():
