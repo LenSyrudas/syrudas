@@ -236,20 +236,31 @@ async def plan_tasks(goal: str, base_workspace: str, profiles: list[dict],
 
 
 _PROCESS_TASK_RE = re.compile(
-    r"^\s*(?:investigate|analy[sz]e|diagnose|"
+    r"^\s*(?:investigate|analy[sz]e|diagnose|ensure|avoid|clean\s*up|"
+    r"prefer|write|add|improve|confirm|inspect|review|refactor|"
     r"run\s+(?:the\s+)?(?:(?:failing|game|full|headless)\s+)*"
-    r"(?:tests?|rebuild|build|verification|checks?|pipeline|scripts?)|"
-    r"fix\s+(?:the\s+)?(?:root\s+cause|"
+    r"(?:tests?|rebuild|build|game|app|application|verification|checks?|"
+    r"pipeline|scripts?|entrypoints?)|"
+    r"fix\s+(?:the\s+)?(?:root\s+causes?|"
     r"(?:(?:any|real|reported|remaining)\s+)*failures?)|"
-    r"(?:verify|check|validate)\s+(?:the\s+)?(?:acceptance|"
-    r"rebuild|results?|fixes?)|create\s+(?:a\s+)?follow[- ]?up\s+task|"
+    r"(?:verify|check|validate|test|use)\s+(?:the\s+)?(?:acceptance|"
+    r"rebuild|results?|fixes?|each|every|all)|"
+    r"create\s+(?:a\s+)?follow[- ]?up\s+task|"
     r"report\s+(?:the\s+)?results?|summari[sz]e)\b", re.IGNORECASE)
+_PROCESS_TITLE_RE = re.compile(
+    r"^\s*(?:investigate|analy[sz]e|diagnose|run|fix|verify|check|validate|"
+    r"ensure|avoid|clean\s*up|use|prefer|write|add|improve|test|confirm|"
+    r"inspect|review|refactor|report|summari[sz]e|create\s+(?:a\s+)?follow)",
+    re.IGNORECASE)
 
 
 def _is_process_task(task: dict) -> bool:
     """A process/meta step (investigate, run tests, verify, report), not a
     distinct implementation deliverable. The engine already runs its own
     plan -> implement -> review -> fix -> audit loop inside one child run."""
+    title = str(task.get("title") or "")
+    if title and _PROCESS_TITLE_RE.search(title):
+        return True
     text = " ".join(str(task.get(k) or "") for k in ("title", "task"))
     return bool(_PROCESS_TASK_RE.search(text))
 

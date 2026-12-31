@@ -465,7 +465,12 @@ def test_collapse_small_same_workspace_plan_to_one_task(tmp_path):
         big_goal, process_plan, forge)
     assert len(collapsed_chain["tasks"]) == 1
     for title in ("Run game rebuild", "Fix real failures",
-                  "Run failing test before making changes"):
+                  "Run failing test before making changes",
+                  "Run the game and identify failures",
+                  "Fix the root causes of reported failures",
+                  "Ensure each test covers a unique scenario or edge case",
+                  "Avoid magic numbers in tests",
+                  "Clean up after each test"):
         assert planning._is_process_task({"title": title}), title
 
 
