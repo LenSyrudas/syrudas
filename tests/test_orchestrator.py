@@ -470,7 +470,9 @@ def test_collapse_small_same_workspace_plan_to_one_task(tmp_path):
                   "Fix the root causes of reported failures",
                   "Ensure each test covers a unique scenario or edge case",
                   "Avoid magic numbers in tests",
-                  "Clean up after each test"):
+                  "Clean up after each test",
+                  "Identify and fix root causes of failures",
+                  "Write failing test for the root cause"):
         assert planning._is_process_task({"title": title}), title
 
 

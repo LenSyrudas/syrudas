@@ -236,8 +236,8 @@ async def plan_tasks(goal: str, base_workspace: str, profiles: list[dict],
 
 
 _PROCESS_TASK_RE = re.compile(
-    r"^\s*(?:investigate|analy[sz]e|diagnose|ensure|avoid|clean\s*up|"
-    r"prefer|write|add|improve|confirm|inspect|review|refactor|"
+    r"^\s*(?:investigate|identify|analy[sz]e|diagnose|ensure|avoid|"
+    r"clean\s*up|prefer|write|add|improve|confirm|inspect|review|refactor|"
     r"run\s+(?:the\s+)?(?:(?:failing|game|full|headless)\s+)*"
     r"(?:tests?|rebuild|build|game|app|application|verification|checks?|"
     r"pipeline|scripts?|entrypoints?)|"
@@ -248,9 +248,10 @@ _PROCESS_TASK_RE = re.compile(
     r"create\s+(?:a\s+)?follow[- ]?up\s+task|"
     r"report\s+(?:the\s+)?results?|summari[sz]e)\b", re.IGNORECASE)
 _PROCESS_TITLE_RE = re.compile(
-    r"^\s*(?:investigate|analy[sz]e|diagnose|run|fix|verify|check|validate|"
-    r"ensure|avoid|clean\s*up|use|prefer|write|add|improve|test|confirm|"
-    r"inspect|review|refactor|report|summari[sz]e|create\s+(?:a\s+)?follow)",
+    r"^\s*(?:investigate|identify|analy[sz]e|diagnose|run|fix|verify|check|"
+    r"validate|ensure|avoid|clean\s*up|use|prefer|write|add|improve|test|"
+    r"confirm|inspect|review|refactor|report|summari[sz]e|"
+    r"create\s+(?:a\s+)?follow)",
     re.IGNORECASE)
 
 
