@@ -477,14 +477,19 @@ async def _plan_loop(session_id: str) -> None:
                         escalations = int(task.get("escalations") or 0)
                         if escalations >= 3:
                             await _stop_plan_runs(plan)
+                            reason = ("blocked after 3 escalations with no "
+                                      "progress: " + summary[:500])
+                            for other in tasks:
+                                if other.get("status") == "running":
+                                    other["status"] = "failed"
+                                    other["error"] = reason[:500]
+                                    other["run_id"] = None
                             await db.update_orchestrator_run(
                                 session_id, plan=plan,
                                 run_ids=session.get("run_ids") or [],
                                 attempts=int(session.get("attempts") or 0),
-                                current_run_id=session.get("current_run_id"),
-                                status="blocked",
-                                error=("blocked after 3 escalations with no "
-                                       "progress: " + summary[:500]))
+                                current_run_id=None,
+                                status="blocked", error=reason)
                             _record_retro(session.get("goal", ""), "blocked",
                                           summary[:500],
                                           int(session.get("attempts") or 0))
@@ -504,14 +509,19 @@ async def _plan_loop(session_id: str) -> None:
                                      session_id[:8], task["id"], action)
                         elif same >= 4:
                             await _stop_plan_runs(plan)
+                            reason = ("blocked: no further escalation "
+                                      "available: " + summary[:500])
+                            for other in tasks:
+                                if other.get("status") == "running":
+                                    other["status"] = "failed"
+                                    other["error"] = reason[:500]
+                                    other["run_id"] = None
                             await db.update_orchestrator_run(
                                 session_id, plan=plan,
                                 run_ids=session.get("run_ids") or [],
                                 attempts=int(session.get("attempts") or 0),
-                                current_run_id=session.get("current_run_id"),
-                                status="blocked",
-                                error=("blocked: no further escalation "
-                                       "available: " + summary[:500]))
+                                current_run_id=None,
+                                status="blocked", error=reason)
                             _record_retro(session.get("goal", ""), "blocked",
                                           summary[:500],
                                           int(session.get("attempts") or 0))

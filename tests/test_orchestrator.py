@@ -322,6 +322,11 @@ def test_plan_loop_blocks_after_repeated_escalations(monkeypatch):
     asyncio.run(orchestrator._plan_loop("orch1"))
     assert store["orch1"]["status"] == "blocked"
     assert "3 escalations" in store["orch1"]["error"]
+    task = store["orch1"]["plan"]["tasks"][0]
+    assert task["status"] == "failed"
+    assert task["run_id"] is None
+    assert "blocked" in task["error"]
+    assert store["orch1"]["current_run_id"] is None
 
 
 def test_record_retro_writes_global_lessons(tmp_path, monkeypatch):
