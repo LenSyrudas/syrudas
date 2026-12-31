@@ -232,7 +232,57 @@ async def plan_tasks(goal: str, base_workspace: str, profiles: list[dict],
                 planned = revised
         except Exception:
             pass
-    return planned
+    return _collapse_small_plan(goal, planned, default_profile)
+
+
+def _collapse_small_plan(goal: str, planned: Optional[dict],
+                         profile: dict) -> Optional[dict]:
+    """Keep a short single-workspace goal as ONE self-contained task.
+
+    Small goals were being split into spec/implement/verify/TDD/cleanup
+    chains; the spec task then ran the full implementation pipeline and the
+    child planner invented a partial API that failed held-out tests. One task
+    lets the engine build and verify the whole goal directly.
+    """
+    if not planned or not planned.get("tasks"):
+        return planned
+    tasks = planned["tasks"]
+    words = len(str(goal or "").split())
+    workspaces = {
+        os.path.normcase(os.path.abspath(str(t.get("workspace") or "")))
+        for t in tasks
+    }
+    if len(tasks) <= 1 or words > 30 or len(workspaces) != 1:
+        return planned
+    goal_text = " ".join(str(goal or "").split())
+    brief = (
+        f"Original goal: {goal_text}\n\n"
+        "Implement the complete goal in this workspace: build the working "
+        "application/CLI, file persistence where required, and tests. Make "
+        "the real entry point runnable end to end.\n\n"
+        "Acceptance criteria: the workspace must satisfy the original goal "
+        "above, with working behaviour verified by tests."
+    )
+    ws = tasks[0].get("workspace") or ""
+    return {
+        "summary": planned.get("summary") or goal_text[:120],
+        "tasks": [{
+            "id": "t1",
+            "title": goal_text[:80] or "Task 1",
+            "workspace": ws,
+            "profile_id": profile.get("id") or tasks[0].get("profile_id") or "forge",
+            "task": brief,
+            "original_task": brief,
+            "depends_on": [],
+            "status": "pending",
+            "run_id": None,
+            "attempts": 0,
+            "error": "",
+            "agent_models": dict(profile.get("agent_models") or {}),
+            "coder_models": list(profile.get("coder_models") or []),
+            "agents": [],
+        }],
+    }
 
 async def _critique_plan(goal: str, base_workspace: str, profiles: list[dict],
                          default_profile: dict, planned: dict,

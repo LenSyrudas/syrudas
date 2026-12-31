@@ -366,6 +366,29 @@ def test_preview_with_explicit_profile_offers_only_that_profile(monkeypatch):
     assert captured["profiles"] == ["forge"]
 
 
+def test_collapse_small_same_workspace_plan_to_one_task(tmp_path):
+    from server import orchestrator_planning as planning
+
+    forge = planning.choose_profile("x", "forge")
+    planned = {"summary": "chain", "tasks": [
+        {"id": "t1", "title": "Spec", "workspace": str(tmp_path),
+         "profile_id": "forge", "task": "write spec", "depends_on": []},
+        {"id": "t2", "title": "Implement", "workspace": str(tmp_path),
+         "profile_id": "forge", "task": "implement", "depends_on": ["t1"]},
+    ]}
+    goal = "Build a Python CLI todo app with add, list, done, delete, JSON persistence, and tests."
+    collapsed = planning._collapse_small_plan(goal, planned, forge)
+    assert len(collapsed["tasks"]) == 1
+    task = collapsed["tasks"][0]
+    assert task["profile_id"] == "forge"
+    assert f"Original goal: {goal}" in task["task"]
+    assert "Acceptance criteria:" in task["task"]
+    # A large goal keeps its multi-task plan.
+    big_goal = " ".join(["word"] * 40)
+    assert len(planning._collapse_small_plan(
+        big_goal, planned, forge)["tasks"]) == 2
+
+
 def test_choose_profile_keywords_and_validation():
     assert orchestrator.choose_profile("fix the NPC contract")["id"] == "forge"
     assert orchestrator.choose_profile("heavy full repo rewrite")["id"] == "heavy-coding"
